@@ -83,10 +83,13 @@ object ScreenTime {
         val since = HashMap<String, Long>()                     // pkg -> visit start
         val paused = HashMap<String, Long>()                    // pkg -> when its last screen left (it may come right back)
         val seen = HashSet<String>()
+        var cut = start - LOOK                                   // last time something else took the screen (resume / off / lock)
         fun finish(p: String) { val t = paused.remove(p) ?: return; since.remove(p)?.let { add(p, it, t) } }
+        // Another app came up at t: a still-"resumed" screen (its PAUSED went missing, e.g. a stuck gms popup) is gone too.
+        fun drop(p: String, t: Long) { if (p in paused) finish(p) else since.remove(p)?.let { add(p, it, t) }; screens.remove(p) }
         fun closeAll(t: Long) {
             paused.keys.toList().forEach(::finish)
-            since.forEach { (p, s) -> add(p, s, t) }; since.clear(); screens.clear()
+            since.forEach { (p, s) -> add(p, s, t) }; since.clear(); screens.clear(); cut = maxOf(cut, t)
         }
         fun left(p: String, t: Long) { if (screens[p].isNullOrEmpty() && p in since && p !in paused) paused[p] = t }
         val e = UsageEvents.Event()
@@ -97,7 +100,8 @@ object ScreenTime {
                 e.eventType == UsageEvents.Event.ACTIVITY_STOPPED
             when (e.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    paused.keys.filter { it != p }.forEach(::finish)   // another app came up: the paused ones are really gone
+                    (since.keys + paused.keys).filter { it != p }.toSet().forEach { drop(it, t) }   // another app came up: the rest are gone
+                    cut = maxOf(cut, t)
                     paused.remove(p)?.let { pt -> if (t - pt > MERGE) since.remove(p)?.let { add(p, it, pt) } }
                     if (p !in since) { since[p] = t; if (t >= start && p !in skip) opens.merge(p, 1, Int::plus) }
                     screens.getOrPut(p) { HashMap() }.merge(cls, 1, Int::plus)
@@ -106,7 +110,8 @@ object ScreenTime {
                 UsageEvents.Event.ACTIVITY_PAUSED -> {
                     val m = screens[p]; val n = m?.get(cls)
                     if (m != null && n != null) { if (n <= 1) m.remove(cls) else m[cls] = n - 1; left(p, t) }
-                    else if (p !in seen) add(p, start - LOOK, t)   // was already open before the window
+                    // Already open before anything we saw: only since the last resume / screen off, not since start - LOOK.
+                    else if (p !in seen) add(p, cut, t)
                 }
                 // Usually follows PAUSED and changes nothing. Right after a resume of the same class it's the OLD
                 // instance stopping (no instance ids in the public API), so only trust it once that resume is stale.

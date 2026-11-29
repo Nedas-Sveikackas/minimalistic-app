@@ -11,6 +11,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 /** One Gate session. target = package name, or "chrome:<domain>" for gated sites in Chrome. */
@@ -91,6 +92,20 @@ data class DaySavedRow(@PrimaryKey val day: String, val savedAt: Long, val final
 @Entity
 data class EssayRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val day: String, val time: Long, val prompt: String, val text: String, val words: Int)
 
+/** Day journal entry. question = what the journal asked ("" = a free note). day = journal day (resets 04:00). */
+@Entity
+data class JournalRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val day: String, val time: Long, val question: String, val text: String)
+
+/** One row per journal day: mood 1..5 (0 = not set) and the questions skipped that day ("
+" separated). */
+@Entity
+data class JournalDayRow(@PrimaryKey val day: String, val mood: Int = 0, val skipped: String = "")
+
+/** Video diary clip. file / thumb = names inside filesDir/diary (private). day = journal day (resets 04:00). mood 0 = none. */
+@Entity
+data class VideoRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val day: String, val time: Long, val file: String,
+                    val thumb: String, val durMs: Long, val caption: String = "", val mood: Int = 0)
+
 /** Generic event log: checkout passes, detector failures, lockdown hits, SAS scores, goal ratings... */
 @Entity
 data class EventRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val time: Long, val type: String, val text: String)
@@ -104,6 +119,7 @@ interface Dao_ {
     @Query("SELECT * FROM SessionRow WHERE `end` = 0") fun openSessions(): List<SessionRow>
     @Query("SELECT * FROM SessionRow WHERE start >= :from ORDER BY start") fun sessionsSince(from: Long): List<SessionRow>
     @Query("SELECT * FROM SessionRow WHERE category = :cat AND `end` > 0 ORDER BY `end` DESC LIMIT 1") fun lastEnded(cat: String): SessionRow?
+    @Query("SELECT * FROM SessionRow WHERE target IN (:targets) AND start >= :from") fun sessionsFor(targets: List<String>, from: Long): List<SessionRow>
     @Query("SELECT reason FROM SessionRow ORDER BY start DESC LIMIT :n") fun lastReasons(n: Int): List<String>
     @Query("SELECT reason FROM SessionRow WHERE target = :target ORDER BY start DESC LIMIT :n") fun lastReasonsFor(target: String, n: Int): List<String>
     @Query("SELECT * FROM SessionRow WHERE id = :id") fun session(id: Long): SessionRow?
@@ -166,14 +182,30 @@ interface Dao_ {
     @Insert fun insertEssay(e: EssayRow): Long
     @Query("SELECT * FROM EssayRow ORDER BY time DESC") fun essaysFlow(): Flow<List<EssayRow>>
     @Query("SELECT * FROM EssayRow WHERE day = :day LIMIT 1") fun essayFor(day: String): EssayRow?
+
+    // day journal
+    @Insert fun insertJournal(j: JournalRow): Long
+    @Query("DELETE FROM JournalRow WHERE id = :id") fun deleteJournal(id: Long)
+    @Query("SELECT * FROM JournalRow WHERE day = :day ORDER BY time") fun journalFor(day: String): List<JournalRow>
+    @Query("SELECT DISTINCT day FROM JournalRow WHERE day >= :from AND day <= :to") fun journalDays(from: String, to: String): List<String>
+    @Upsert fun upsertJournalDay(d: JournalDayRow)
+    @Query("SELECT * FROM JournalDayRow WHERE day = :day") fun journalDay(day: String): JournalDayRow?
+    @Query("SELECT * FROM JournalDayRow WHERE day >= :from AND day <= :to") fun journalDaysMeta(from: String, to: String): List<JournalDayRow>
+    @Insert fun insertVideo(v: VideoRow): Long
+    @Update fun updateVideo(v: VideoRow)
+    @Query("DELETE FROM VideoRow WHERE id = :id") fun deleteVideo(id: Long)
+    @Query("SELECT * FROM VideoRow WHERE id = :id") fun video(id: Long): VideoRow?
+    @Query("SELECT file FROM VideoRow") fun videoFiles(): List<String>
+    @Query("SELECT * FROM VideoRow WHERE day = :day ORDER BY time DESC") fun videosFor(day: String): List<VideoRow>
+    @Query("SELECT * FROM VideoRow WHERE day >= :from AND day <= :to ORDER BY time") fun videosBetween(from: String, to: String): List<VideoRow>
 }
 
 @Database(
     entities = [SessionRow::class, MeterRow::class, ScreenRow::class, DigestRow::class, ChannelRow::class,
         NotifLogRow::class, CardRow::class, PlaceRow::class, ChangeRow::class, EventRow::class,
-        AppDayRow::class, DaySavedRow::class, EssayRow::class],
-    version = 2,
-    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2)],
+        AppDayRow::class, DaySavedRow::class, EssayRow::class, JournalRow::class, JournalDayRow::class, VideoRow::class],
+    version = 4,
+    autoMigrations = [androidx.room.AutoMigration(from = 1, to = 2), androidx.room.AutoMigration(from = 2, to = 3), androidx.room.AutoMigration(from = 3, to = 4)],
 )
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): Dao_

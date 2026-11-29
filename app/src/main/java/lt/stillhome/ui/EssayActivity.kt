@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -45,7 +47,8 @@ import lt.stillhome.data.EssayRow
 
 /**
  * Daily essay, shown by MainActivity.onResume before Home is usable. Back does nothing; Home brings
- * you back to MainActivity, which shows this again. Phone / Maps / Messages always work.
+ * you back to MainActivity, which shows this again. Phone + the picked essay apps always work.
+ * Apps opened another way (notification, recents, link) are sent back here by the guard.
  */
 class EssayActivity : BlackActivity() {
     private var day by mutableStateOf(Essay.day())
@@ -89,37 +92,49 @@ private fun EssayField(value: String, onChange: (String) -> Unit) = CompositionL
 private fun EssayPage(day: String, done: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prompt = remember(day) { Essay.prompt(day) }
-    var text by rememberSaveable { mutableStateOf("") }
+    // Draft saved when emergency access was used (same essay day only).
+    var text by rememberSaveable { mutableStateOf(lt.stillhome.data.Store.get("essayDraft")
+        ?.takeIf { it.substringBefore('\n') == day }?.substringAfter('\n') ?: "") }
     var error by remember { mutableStateOf<String?>(null) }
-    val count = remember(text) { Essay.words(text).size }
+    val count = remember(text) { Essay.letters(text) }
     BackHandler { }   // write first
 
     Page {
         // Emergency: always reachable, no essay needed.
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Phone always; the rest picked in Settings → Daily essay (default Maps + Messenger, never gated apps).
+        val apps = remember { Essay.apps(ctx) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
             Btn("Phone") { ctx.start(Intent(Intent.ACTION_DIAL)) }
-            Btn("Maps") { ctx.start(ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps") ?: Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q="))) }
-            Btn("Messages") {
-                ctx.start(Telephony.Sms.getDefaultSmsPackage(ctx)?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
-                    ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING))
-            }
+            apps.forEach { p -> Btn(lt.stillhome.core.Apps.label(ctx, p)) { lt.stillhome.core.Apps.launch(ctx, p) } }
         }
         Spacer(Modifier.height(10.dp))
         Title("Daily essay")
         T(prompt, 20.sp, White, lineHeight = 26.sp)
-        T("At least ${Essay.MIN_WORDS} words, Lithuanian or English. No pasting.", 13.sp, Dim)
+        T("At least ${Essay.MIN_LETTERS} letters, Lithuanian or English. No pasting.", 13.sp, Dim)
         Spacer(Modifier.height(4.dp))
         EssayField(text) { text = it; error = null }
-        T("$count / ${Essay.MIN_WORDS} words", 14.sp, if (count >= Essay.MIN_WORDS) White else Dim)
+        T("$count / ${Essay.MIN_LETTERS} letters", 14.sp, if (count >= Essay.MIN_LETTERS) White else Dim)
         error?.let { T(it, 14.sp, Red) }
         Spacer(Modifier.height(8.dp))
-        Btn("Done", enabled = count >= Essay.MIN_WORDS) {
+        Btn("Done", enabled = count >= Essay.MIN_LETTERS) {
             val why = Essay.check(text)
             if (why != null) { error = why; return@Btn }
             // Recompute the day now: the screen may have been open across 04:00.
-            App.db.dao().insertEssay(EssayRow(day = Essay.day(), time = Clock.now(), prompt = prompt, text = text.trim(), words = count))
+            App.db.dao().insertEssay(EssayRow(day = Essay.day(), time = Clock.now(), prompt = prompt, text = text.trim(), words = Essay.words(text).size))
             done()
         }
+        Spacer(Modifier.height(16.dp))
+        // Emergency access: once a day, 3 min of the phone, then back here. The draft is kept.
+        // Red while today's is left, grey (and dead) once used.
+        if (Essay.passLeft()) T("Emergency access", 14.sp, Red, Modifier.clickable {
+            lt.stillhome.data.Store.set("essayDraft", "${Essay.day()}\n$text")
+            Essay.startPass()?.let { until ->
+                lt.stillhome.service.GuardA11yService.instance?.essayPassStarted(until)
+                done()
+            }
+        }.padding(vertical = 12.dp))
+        else T("Emergency access", 14.sp, Dim, Modifier.padding(vertical = 12.dp))
         Spacer(Modifier.height(24.dp))
     }
 }

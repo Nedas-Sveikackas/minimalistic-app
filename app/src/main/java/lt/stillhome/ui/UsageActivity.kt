@@ -16,6 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -168,7 +172,7 @@ private fun WhileVisible(everyMs: Long, block: suspend () -> Unit) {
 
 // ================= Screen time =================
 
-private val RANGES = listOf(1 to "Today", 3 to "3 days", 7 to "1 week", 14 to "2 weeks", 30 to "1 month")
+private val RANGES = listOf(1 to "Today", 7 to "1 week", 14 to "2 weeks", 30 to "1 month")
 
 /** One top-apps row, label already resolved off the main thread. */
 private class AppRow(val label: String, val ms: Long, val opens: Int)
@@ -232,19 +236,34 @@ private fun ScreenTab(dc: DayCache) {
     var len by rememberSaveable { mutableIntStateOf(1) }
     var back by rememberSaveable { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
-    var view by remember { mutableStateOf<StView?>(null) }
+    // Loaded periods, keyed "len|back". The one before is loaded too, so a swipe back lands on ready numbers.
+    val views = remember { androidx.compose.runtime.mutableStateMapOf<String, StView>() }
     // Back from the usage-access settings = re-check; then today is refreshed once a minute.
     WhileVisible(60_000) { access = ScreenTime.hasAccess(ctx); tick++ }
     if (!access) { NoAccess(); return }
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { ScreenTime.catchUp(ctx) } }   // save finished days before Android forgets them
-    LaunchedEffect(len, back, tick) {
+    val k = "$len|$back"
+    LaunchedEffect(k, if (back == 0) tick else (tick > 0)) {
         if (tick == 0) return@LaunchedEffect   // first tick comes right away from WhileVisible
-        view = withContext(Dispatchers.IO) {
-            buildView(ctx, len, back, dc.days)
-        }
+        if (back == 0 || views[k] == null) views[k] = withContext(Dispatchers.IO) { buildView(ctx, len, back, dc.days) }
+        val prev = "$len|${back + 1}"
+        if (views[prev] == null) views[prev] = withContext(Dispatchers.IO) { buildView(ctx, len, back + 1, dc.days) }
     }
+    fun step(newLen: Int, newBack: Int) { len = newLen; back = newBack }
+    // Back button = leave screen time straight away (no step-by-step undo: he found that annoying).
     val older: () -> Unit = { back++ }
     val newer: () -> Unit = { if (back > 0) back-- }
+    // Last loaded view stays on screen until the new one is ready (no "Counting…" flash between days).
+    var shown by remember { mutableStateOf<StView?>(null) }
+    val v = views[k] ?: shown
+    androidx.compose.runtime.SideEffect { shown = v }
+    // Grow-in: every new period, bars rise from the bottom, app lines fill left to right and the numbers count up.
+    val grow = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(v?.len, v?.back) {
+        if (v == null) return@LaunchedEffect
+        grow.snapTo(0f)
+        grow.animateTo(1f, androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
     val density = LocalDensity.current
     Column(
         Modifier.fillMaxSize()
@@ -256,9 +275,7 @@ private fun ScreenTab(dc: DayCache) {
             .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Segments(RANGES.map { "${it.first}" to it.second }, "$len") { len = it.toInt(); back = 0 }
-        val v = view
-        // Header: ‹ date range ›
+        Segments(RANGES.map { "${it.first}" to it.second }, "$len") { step(it.toInt(), 0) }
         val to = Clock.date().minusDays(back.toLong() * len); val from = to.minusDays(len - 1L)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Arrow("‹", true, older)
@@ -269,12 +286,10 @@ private fun ScreenTab(dc: DayCache) {
             Arrow("›", back > 0, newer)
         }
         if (v == null) { Tx("Counting…", 14.sp, H.Sub, modifier = Modifier.padding(4.dp)); return@Column }
-        // Old numbers stay (dimmed) until the new period has loaded.
-        Column(Modifier.alpha(if (v.len == len && v.back == back) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Summary(v)
-            Chart(v) { d -> len = 1; back = ChronoUnit.DAYS.between(d, Clock.date()).toInt() }
-            TopApps(v)
-        }
+        val p = { grow.value }
+        Summary(v, p)
+        Chart(v, p) { d -> step(1, ChronoUnit.DAYS.between(d, Clock.date()).toInt()) }
+        TopApps(v, p)
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -311,12 +326,12 @@ private fun dur(ms: Long) = if (ms in 1 until 60_000) "<1m" else fmtDur(ms)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Summary(v: StView) = HCard {
+private fun Summary(v: StView, p: () -> Float) = HCard {
     Tx(if (v.len == 1) "Screen time" else "Total", 14.sp, H.Sub, FontWeight.Medium)
     Spacer(Modifier.height(4.dp))
-    Tx(if (v.known == 0) "–" else fmtDur(v.total), 34.sp, H.Ink, FontWeight.SemiBold)
+    Tx(if (v.known == 0) "–" else fmtDur((v.total * p()).toLong()), 34.sp, H.Ink, FontWeight.SemiBold)
     Spacer(Modifier.height(2.dp))
-    Tx(if (v.len == 1) "${v.opens} opens" else "Daily average ${fmtDur(v.avg)}" + if (v.known < v.len) " · ${v.known} of ${v.len} days" else "",
+    Tx(if (v.len == 1) "${(v.opens * p()).toInt()} opens" else "Daily average ${fmtDur((v.avg * p()).toLong())}" + if (v.known < v.len) " · ${v.known} of ${v.len} days" else "",
         14.sp, H.Sub)
     val pills = v.change != null || v.missing != null
     if (pills) {
@@ -341,7 +356,7 @@ private fun Summary(v: StView) = HCard {
 
 /** Per-hour bars for one day, per-day bars otherwise (tap a day to open it). Dashed line = daily goal. */
 @Composable
-private fun Chart(v: StView, onDay: (LocalDate) -> Unit) {
+private fun Chart(v: StView, p: () -> Float, onDay: (LocalDate) -> Unit) {
     val hours = if (v.len == 1) v.days.first().second?.hours else null
     if (v.len == 1 && hours == null) return   // a saved old day has no hours: the total says it all
     val goal = Store.int("targetMin", 120) * 60_000L
@@ -361,28 +376,74 @@ private fun Chart(v: StView, onDay: (LocalDate) -> Unit) {
         Spacer(Modifier.height(14.dp))
         val top = maxOf(values.maxOf { it ?: 0 }, if (hours == null) goal else 0L, if (hours != null) 15 * 60_000L else 60 * 60_000L) * 1.08f
         val n = values.size
-        val tap = if (hours == null) Modifier.pointerInput(v) {
-            detectTapGestures { o -> val i = (o.x / (size.width / n.toFloat())).toInt().coerceIn(0, n - 1); onDay(v.days[i].first) }
-        } else Modifier
-        Canvas(Modifier.fillMaxWidth().height(140.dp).then(tap)) {
+        // Bars + labels are one touch area. Tap a day = open it. Hold a column = bubble with its time;
+        // keep holding and slide to read the others.
+        var sel by remember(v) { mutableStateOf<Int?>(null) }
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val tipFor: (Int) -> String = { i ->
+            val ms = values[i]
+            val what = if (ms == null) "no data" else dur(ms)
+            if (hours != null) "${"%02d:00".format(i)} · $what"
+            else "${v.days[i].first.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)} ${v.days[i].first.format(dm)} · $what"
+        }
+        val touch = Modifier.pointerInput(v) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                fun at(x: Float) = (x / (size.width / n.toFloat())).toInt().coerceIn(0, n - 1)
+                var done = false; var up: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    up = waitForUpOrCancellation(); done = true
+                }
+                if (done) {   // let go quickly = tap (null = a scroll/swipe took it over)
+                    if (up != null && hours == null) onDay(v.days[at(down.position.x)].first)
+                    return@awaitEachGesture
+                }
+                sel = at(down.position.x); haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                down.consume()
+                while (true) {
+                    val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    if (!c.pressed) break
+                    val i = at(c.position.x); if (i != sel) sel = i
+                    c.consume()
+                }
+                sel = null
+            }
+        }
+        Column(Modifier.fillMaxWidth().then(touch)) {
+        Canvas(Modifier.fillMaxWidth().height(140.dp)) {
             val slot = size.width / n
             val bw = (slot * if (n > 20) 0.62f else 0.5f).coerceAtMost(28.dp.toPx())
             val r = CornerRadius(minOf(bw / 2, 5.dp.toPx()))
+            val g = p()   // read here, not in composition: only the canvas redraws per frame
+            val held = sel
             drawLine(H.Line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
             values.forEachIndexed { i, ms ->
                 val x = slot * i + (slot - bw) / 2
+                val dim = held != null && held != i
                 if (ms == null) {   // unknown day: a faint stub, not a zero
                     drawRoundRect(H.Line, Offset(x, size.height - 4.dp.toPx()), Size(bw, 4.dp.toPx()), r); return@forEachIndexed
                 }
                 if (ms <= 0) return@forEachIndexed
-                val h = (size.height * ms / top).coerceAtLeast(3.dp.toPx())
+                val h = (size.height * ms / top).coerceAtLeast(3.dp.toPx()) * g
+                if (h < 0.5f) return@forEachIndexed
                 val c = if (hours == null && ms > goal) H.Warn else H.Ink
-                drawRoundRect(c, Offset(x, size.height - h), Size(bw, h), r)
+                drawRoundRect(c.copy(alpha = if (dim) 0.3f else 1f), Offset(x, size.height - h), Size(bw, h), r)
             }
             if (hours == null) {
                 val y = size.height - size.height * goal / top
                 drawLine(H.Sub, Offset(0f, y), Offset(size.width, y), 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx())))
+            }
+            if (held != null) {   // bubble at the top, centred over the held column, kept inside the card
+                val txt = measurer.measure(tipFor(held), androidx.compose.ui.text.TextStyle(color = H.Card, fontSize = 13.sp, fontWeight = FontWeight.SemiBold))
+                val padX = 10.dp.toPx(); val padY = 6.dp.toPx()
+                val w = txt.size.width + padX * 2; val hh = txt.size.height + padY * 2
+                val cx = slot * held + slot / 2
+                val left = (cx - w / 2).coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+                drawLine(H.Sub, Offset(cx, hh), Offset(cx, size.height), 1.dp.toPx())
+                drawRoundRect(H.Ink, Offset(left, 0f), Size(w, hh), CornerRadius(hh / 2))
+                drawText(txt, topLeft = Offset(left + padX, padY))
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -393,15 +454,16 @@ private fun Chart(v: StView, onDay: (LocalDate) -> Unit) {
                 }
             }
         }
+        }
         if (hours == null) {
             Spacer(Modifier.height(10.dp))
-            Tx("Dashed line = daily goal ${fmtDur(goal)}. Tap a day to open it.", 12.sp, H.Sub, maxLines = 2)
+            Tx("Dashed line = daily goal ${fmtDur(goal)}. Tap a day to open it, hold to see its time.", 12.sp, H.Sub, maxLines = 2)
         }
     }
 }
 
 @Composable
-private fun TopApps(v: StView) {
+private fun TopApps(v: StView, p: () -> Float) {
     if (v.apps.isEmpty()) { if (v.known > 0) HCard { Tx("No screen time", 14.sp, H.Sub) }; return }
     var all by remember(v.from, v.len) { mutableStateOf(false) }
     val max = v.apps.first().ms.coerceAtLeast(1)
@@ -412,12 +474,12 @@ private fun TopApps(v: StView) {
             Column(Modifier.padding(vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Tx(a.label, 15.sp, H.Ink, FontWeight.Medium, Modifier.weight(1f).padding(end = 12.dp))
-                    Tx(dur(a.ms), 15.sp, H.Ink, FontWeight.SemiBold)
+                    Tx(dur((a.ms * p()).toLong()), 15.sp, H.Ink, FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(H.Track)) {
-                        Box(Modifier.fillMaxWidth(a.ms.toFloat() / max).fillMaxHeight().clip(CircleShape).background(H.Seg[1]))
+                        Box(Modifier.fillMaxWidth((a.ms.toFloat() / max * p()).coerceIn(0f, 1f)).fillMaxHeight().clip(CircleShape).background(H.Seg[1]))
                     }
                     Spacer(Modifier.width(12.dp))
                     Tx(if (a.opens == 1) "1 open" else "${a.opens} opens", 12.sp, H.Sub)

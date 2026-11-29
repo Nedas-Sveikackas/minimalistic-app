@@ -64,32 +64,95 @@ class GuardA11yService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        lockTick()
         // Window-list changes (PiP appearing, etc.) have no package name.
-        if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) { checkPip(); return }
+        // Switching apps from Recents on HyperOS often sends ONLY this (no window-state event with the app's
+        // package), so during a full lock look at what is in front now and again once the animation settles.
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            checkPip()
+            if (fullLock()) { recheck(); main.postDelayed({ recheck() }, 600) }
+            return
+        }
         val pkg = e.packageName?.toString() ?: return
         if (pkg == "com.android.systemui" || pkg in imes) {
             // Shade / keyboard / PiP menu: never changes what app is "in front", but PiP shows up here.
             if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) checkPip()
             return
         }
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "android") lastAppPkg = pkg
+        gymQr(pkg, e.eventType)
         when (e.eventType) {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> { checkPip(); return }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                // Content changes only matter inside scoped apps (gated, Chrome, lockdown targets). Throttled for battery.
-                if (!inScope(pkg) && lt.stillhome.core.Groups.all().none { it.on && it.has(pkg) }) return
+                // Content changes only matter inside scoped apps (gated, Chrome, lockdown targets). Throttled for battery:
+                // the cheap time check runs first, so a fast scroll costs ~2 checks a second, not one per event.
                 val t = SystemClock.uptimeMillis()
                 if (t - lastContentCheck < 400) return
-                lastContentCheck = t
+                if (!inScope(pkg) && lt.stillhome.core.Groups.all().none { it.on && it.has(pkg) } &&
+                    !(lt.stillhome.core.Essay.due() && !essayAllowed(pkg)) &&
+                    lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) return
+                lastContentCheck = t   // only an in-scope event uses the slot, so other apps can't starve it
                 handle(pkg, null)
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> handle(pkg, e.className?.toString())
         }
     }
 
+    // ---------- Lemon Gym: open straight on "My QR code" ----------
+    // Each time he comes INTO the app (from another app or home), tap its QR tile once. Then hands off:
+    // back from the QR goes to the gym dashboard and nothing re-taps until he leaves the app and comes back.
+    private val GYM = "com.perfectgym.perfectgymgo2.lemongymlithuania"
+    private val GYM_QR = "$GYM:id/homeMobileCheckInGenerateQrCode"
+    private var gymLastPkg = ""
+    private var gymArmedUntil = 0L
+    private fun gymQr(pkg: String, type: Int) {
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
+        if (pkg != GYM) {
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "android") { gymLastPkg = pkg; gymArmedUntil = 0 }
+            return
+        }
+        val t = SystemClock.uptimeMillis()
+        if (gymLastPkg != GYM) { gymLastPkg = GYM; gymArmedUntil = t + 60_000; gymPickClub = false }   // just came in: look for the tile for 60 s (its splash can hang on a slow server)
+        if (t > gymArmedUntil) return
+        val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
+        if (!gymPickClub) {   // step 1: "My QR code" tile on the dashboard
+            val node = root.findAccessibilityNodeInfosByViewId(GYM_QR)?.firstOrNull() ?: return
+            if (node.isVisibleToUser && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                gymPickClub = true; gymArmedUntil = t + 8_000
+            }
+        } else {              // step 2: the tile asks which club -> Skraja
+            var n = root.findAccessibilityNodeInfosByText(GYM_CLUB)?.firstOrNull { it.text?.toString()?.trim() == GYM_CLUB } ?: return
+            while (!n.isClickable) n = n.parent ?: return
+            if (n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) { gymArmedUntil = 0; gymPickClub = false }
+        }
+    }
+    private val GYM_CLUB = "Skraja"
+    private var gymPickClub = false
+
     private val focusAllowed = setOf("com.android.systemui", "android", "com.android.phone", "com.android.server.telecom",
         "com.android.incallui", "com.google.android.dialer", "com.android.contacts", "com.google.android.contacts",
         "com.android.mms", "com.google.android.apps.messaging", "com.android.deskclock", "com.google.android.deskclock",
         "com.android.permissioncontroller", "com.google.android.permissioncontroller", "com.android.emergency")
+
+    /** Usable before the essay: calls, system screens, keyboards, Settings (lockdown guards it), launchers, the picked essay apps. */
+    private fun essayAllowed(pkg: String) = pkg in focusAllowed || pkg in imes || pkg in Lockdown.packages ||
+        pkg.contains("inputmethod") || pkg.contains("dialer") || pkg in launchers || pkg in essayHelpers ||
+        pkg in lt.stillhome.core.Essay.apps(this)
+    /** Screens the allowed apps open: permission dialogs, location / sign-in sheets, photo picker, files, camera. */
+    private val essayHelpers = setOf("com.lbe.security.miui", "com.google.android.gms", "com.google.android.providers.media.module",
+        "com.google.android.photopicker", "com.android.documentsui", "com.google.android.documentsui", "com.android.camera",
+        "com.google.android.GoogleCamera", "com.android.providers.media")
+    private var lastEssayKick = 0L
+    /** Emergency access ends at [until]: look at what's in front then, so the essay comes back even mid-video. */
+    fun essayPassStarted(until: Long) = main.postDelayed({ lastEssayKick = 0; recheck() }, (until - Clock.now()).coerceAtLeast(0) + 500)
+    private var fgClass = ""; private var fgClassPkg = ""   // last activity class seen, to spot in-app browsers
+    /** A call (phone or VoIP like WhatsApp / Messenger) is going on: never pull its screen away. */
+    private fun inCall() = getSystemService(android.media.AudioManager::class.java)?.mode.let {
+        it == android.media.AudioManager.MODE_IN_CALL || it == android.media.AudioManager.MODE_IN_COMMUNICATION || it == android.media.AudioManager.MODE_RINGTONE }
+    private val launchers by lazy {
+        packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+            .map { it.activityInfo.packageName }.toSet()
+    }
 
     private fun inScope(pkg: String) = pkg == Cats.CHROME || pkg in Lockdown.packages || Cats.isGated(this, pkg)
 
@@ -159,16 +222,65 @@ class GuardA11yService : AccessibilityService() {
         it.contains("stillhome", ignoreCase = true) || it.contains(ourLabel, ignoreCase = true)
     }
 
+    // ---------- full lock (blocked hours, strict focus): never trust events alone ----------
+    // Apps reopened from Recents can come back without any event we act on. While a full lock runs,
+    // check what is in front every 1.5 s, so nothing stays usable for more than a moment.
+    private fun fullLock() = lt.stillhome.core.BlockHours.until() != null || Guard.focusStrict()
+    private var ticking = false
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!fullLock()) { ticking = false; return }
+            if ((getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive) { recheck(); checkPip() }
+            main.postDelayed(this, 1500)
+        }
+    }
+    private var lastTickCheck = 0L
+    private fun lockTick() {
+        if (ticking) return
+        val t = SystemClock.uptimeMillis()
+        if (t - lastTickCheck < 5000) return      // the lock check reads settings: not on every event
+        lastTickCheck = t
+        if (fullLock()) { ticking = true; main.postDelayed(tick, 1500) }
+    }
+
+    /** Called by GuardService the second blocked hours / strict focus begin, and every few seconds while
+     *  they run: kick whatever app is already open and keep the 1.5 s check going even with no events
+     *  (a video or game just sitting there sends none). */
+    fun lockRunning(justStarted: Boolean) = main.post {
+        if (!fullLock()) return@post
+        if (justStarted) recheck()
+        if (!ticking) { ticking = true; main.postDelayed(tick, 1500) }
+    }
+
+    /** Last app that came to the front (window state event), for when the window tree is hidden. */
+    @Volatile private var lastAppPkg: String? = null
+
+    /** The app in front. Video players, games and secure screens often give no active window root,
+     *  so fall back to the top app window, then to the last app we saw come up. */
+    private fun frontPkg(): String? {
+        rootInActiveWindow?.packageName?.toString()?.let { return it }
+        try {
+            val apps = windows.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            (apps.firstOrNull { it.isActive || it.isFocused } ?: apps.firstOrNull())?.root?.packageName?.toString()?.let { return it }
+            // an app window is up but unreadable (video / game surface): it's the last app that came up.
+            // no app window at all: don't guess, a stale name would loop the Gate.
+            return if (apps.isNotEmpty()) lastAppPkg else null
+        } catch (_: Exception) { return null }
+    }
+
     /** Re-evaluate whatever is in front now (called after a session expires or focus starts). */
     fun recheck() = main.post {
-        val pkg = rootInActiveWindow?.packageName?.toString() ?: return@post
+        val pkg = frontPkg() ?: return@post
         // Shade / keyboard: normal events skip these too (they never change what app is "in front").
         if (pkg == "com.android.systemui" || pkg in imes) return@post
         handle(pkg, null)
     }
 
     private fun handle(eventPkg: String, cls: String?) {
-        if (Guard.paused()) { leaveGated(); return }   // master switch off: do nothing at all
+        if (Guard.paused()) { pausedCooldown(eventPkg); return }   // master switch off: only cooldowns still hold
+        // Right after a notification tap the active window can still be the shade: look again once the app is up.
+        // Same for blocked hours: a tapped notification would otherwise open the app past the block.
+        if (cls != null && (lt.stillhome.core.Essay.due() || lt.stillhome.core.BlockHours.until() != null)) main.postDelayed({ recheck() }, 700)
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg
         settingsPassCheck(pkg)
@@ -178,6 +290,32 @@ class GuardA11yService : AccessibilityService() {
 
         // ---- store checkout: Google Wallet is always allowed while you're in a store with a card ----
         if (pkg == lt.stillhome.cards.CardOpen.WALLET && Store.get("inStoreCard") != null) { leaveGated(); return }
+
+        // ---- daily essay not written: any app opened another way (notification, recents, link) goes back to it ----
+        if (pkg == eventPkg && cls != null && !cls.startsWith("android.")) { fgClass = cls; fgClassPkg = pkg }
+        val inAppBrowser = fgClassPkg == pkg && fgClass.contains("browser", ignoreCase = true)   // eg Messenger's BrowserLiteActivity
+        if (lt.stillhome.core.Essay.due() && inAppBrowser && essayAllowed(pkg) && !inCall()) {
+            // Allowed app, but its built-in browser: Back (repeats per event until it closes) keeps you in the chat.
+            val now = SystemClock.uptimeMillis()
+            if (now - lastEssayKick > 700) {
+                lastEssayKick = now; performGlobalAction(GLOBAL_ACTION_BACK); toast("Links open after today's essay")
+                main.postDelayed({ recheck() }, 900)   // web history: still in the browser after one Back
+            }
+            return
+        }
+        if (lt.stillhome.core.Essay.due() && !essayAllowed(pkg) && !inCall()) {
+            leaveGated()
+            val now = SystemClock.uptimeMillis()
+            if (now - lastEssayKick > 1500) {
+                lastEssayKick = now
+                // Home shows the essay. NO_USER_ACTION so the app can't slip into picture-in-picture.
+                try { startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_USER_ACTION)) }
+                catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
+                toast("Write today's essay first")
+            }
+            return
+        }
 
         // ---- whole-phone focus: only calls, messages, the clock and system screens ----
         if (Guard.focusStrict() && pkg !in focusAllowed && !pkg.contains("inputmethod") && !pkg.contains("dialer")) {
@@ -202,6 +340,11 @@ class GuardA11yService : AccessibilityService() {
                 return
             }
         }
+
+        // ---- blocked hours: everything but the picked essential apps (calls, keyboards, system always work) ----
+        if (pkg !in imes && pkg !in launchers && pkg !in focusAllowed)
+            lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
+        if (pkg !in imes && pkg !in launchers && socialTimer(pkg)) return
 
         // ---- app groups: blocked always / in their time periods, any app (not just gated ones) ----
         // (system Settings counts like any app here, unless we opened it ourselves)
@@ -254,6 +397,50 @@ class GuardA11yService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    /** Blocker off: nothing is gated, but an app (or its website) in cooldown stays locked. Chats-free screens stay free. */
+    private fun pausedCooldown(eventPkg: String) {
+        if (lt.stillhome.core.BlockHours.until() != null && eventPkg != "com.android.systemui") main.postDelayed({ recheck() }, 700)
+        val root = rootInActiveWindow
+        val pkg = root?.packageName?.toString() ?: eventPkg
+        if (pkg == packageName) { leaveGated(); return }
+        if (!pkg.contains("inputmethod") && pkg !in imes && pkg !in launchers)
+            lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
+        if (socialTimer(pkg)) return
+        if (!inScope(pkg)) { leaveGated(); return }
+        val screen = root?.let { Detectors.classify(pkg, Snapshot(it)) }
+        if (screen?.kind == Kind.FREE) { leaveGated(); return }
+        val target = screen?.target ?: pkg
+        Guard.appCooldownUntil(target)?.let { enforce(Decision.Locked("Cooldown", it), target, pkg, screen?.cat ?: Cats.of(pkg)); return }
+        leaveGated()
+    }
+
+    private val timerEnd = Runnable { recheck() }
+
+    /** Social media timer (its own switch): no time picked, or time ran out -> home + "how many minutes?". */
+    private fun socialTimer(pkg: String): Boolean {
+        if (!lt.stillhome.core.SocialTimer.applies(pkg)) return false
+        val now = Clock.now()
+        val end = lt.stillhome.core.SocialTimer.endsAt(pkg)
+        if (end > now) {   // still has time: check again the moment it runs out
+            main.removeCallbacks(timerEnd); main.postDelayed(timerEnd, end - now + 300)
+            return false
+        }
+        val t = SystemClock.uptimeMillis()
+        if (pkg == lastEnforceTarget && t - lastEnforce < 1500) return true
+        lastEnforce = t; lastEnforceTarget = pkg
+        leaveGated()
+        if (end > 0) {   // time just ran out: only close the app. the next open asks again
+            lt.stillhome.core.SocialTimer.clear(pkg)
+            try {
+                startActivity(Intent(this, lt.stillhome.ui.GrassActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
+            return true
+        }
+        goHomeThen(Intent(this, GateActivity::class.java).putExtra("mode", "timer").putExtra("pkg", pkg).putExtra("target", pkg))
+        return true
     }
 
     /** FAIL CLOSED: an unidentified screen is metered; if it lasts >5 s, flag the detector as broken. */
@@ -325,14 +512,17 @@ class GuardA11yService : AccessibilityService() {
 
     /** Also called by GuardService when a session ends or focus starts. */
     fun checkPip() {
-        if (Guard.paused()) return
-        val pip = windows.firstOrNull { it.isInPictureInPictureMode } ?: return
+        val pip = try { windows.firstOrNull { it.isInPictureInPictureMode } } catch (_: Exception) { null } ?: return
         val pkg = pipPackage(pip)
         android.util.Log.d("StillPip", "pip window title=${pip.title} pkg=$pkg")
         if (pkg == null) return
-        if (!Cats.isGated(this, pkg)) return
-        val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
-        if (allowed) return
+        // blocked hours close ANY non-allowed PiP (even with the guard paused, like the rest of blocked hours)
+        if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) {
+            if (Guard.paused()) return
+            if (!Cats.isGated(this, pkg)) return
+            val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
+            if (allowed) return
+        }
         val now = SystemClock.uptimeMillis()
         if (now - lastPip < 2500) return
         lastPip = now

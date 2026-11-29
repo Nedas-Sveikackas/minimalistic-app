@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.location.Location
+import android.os.SystemClock
 import android.util.Log
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
@@ -34,7 +35,12 @@ data class StoreLoc(val brand: String, val name: String, val lat: Double, val lo
 object Geo {
     private const val MOVE_ID = "move"
     private const val MAX = 90           // leave room for the "move" fence (limit is 100 per app)
+    private const val NEAR = 1500f       // fallback polls only this close to a carded store
+    private const val CLOSE = 300f       // HIGH accuracy inside this; leaving it ends a visit
+    private const val INSIDE = 100f
+    private const val VISIT_MS = 2 * 3600_000L
     private var assetStores: List<StoreLoc>? = null
+    private var pollAt = 0L
 
     fun stores(ctx: Context): List<StoreLoc> {
         val base = assetStores ?: run {
@@ -81,7 +87,7 @@ object Geo {
             .take(MAX)
         val fences = list.mapIndexed { i, s ->
             // Stable id (position, not list index) so a refresh while inside the store still matches on exit.
-            Geofence.Builder().setRequestId("s:${"%.5f_%.5f".format(java.util.Locale.ROOT, s.lat, s.lon)}:${s.brand}:${s.name}")
+            Geofence.Builder().setRequestId(fenceId(s))
                 .setCircularRegion(s.lat, s.lon, 100f)
                 .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_DWELL or Geofence.GEOFENCE_TRANSITION_EXIT)
                 .setLoiteringDelay(60_000)
@@ -96,17 +102,71 @@ object Geo {
             .addOnFailureListener { Log.w("Geo", "addGeofences failed", it) }
     }
 
+    fun fenceId(s: StoreLoc) = "s:${"%.5f_%.5f".format(java.util.Locale.ROOT, s.lat, s.lon)}:${s.brand}:${s.name}"
+
+    private fun nearest(c: Context, brands: Set<String>, loc: Location) = stores(c).filter { it.brand in brands }
+        .map { it to dist(loc.latitude, loc.longitude, it.lat, it.lon) }.minByOrNull { it.second }
+
+    /**
+     * HyperOS drops or delays geofences: every 3 min (GuardService tick) check the last known location, and only
+     * within ~1.5 km of a carded store ask for a fresh fix. Inside ~100 m = the same arrival path as the fence.
+     */
+    @SuppressLint("MissingPermission")
+    fun poll(ctx: Context) {
+        val now = Clock.now()
+        if (now - pollAt < 175_000L || !hasPermission(ctx)) return
+        pollAt = now
+        val c = ctx.applicationContext
+        val brands = App.db.dao().cards().map { it.brand }.toSet()
+        if (brands.isEmpty()) return
+        try {
+            val fused = LocationServices.getFusedLocationProviderClient(c)
+            fused.lastLocation.addOnSuccessListener { last ->
+                if (last == null) return@addOnSuccessListener
+                checkLeft(c, last)
+                val d = nearest(c, brands, last)?.second ?: return@addOnSuccessListener
+                if (d > NEAR) return@addOnSuccessListener
+                val prio = if (d < CLOSE) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY
+                fused.getCurrentLocation(prio, null).addOnSuccessListener { loc ->
+                    if (loc == null) return@addOnSuccessListener
+                    checkLeft(c, loc)
+                    val (s, ds) = nearest(c, brands, loc) ?: return@addOnSuccessListener
+                    if (loc.accuracy <= 150f && ds - minOf(loc.accuracy, 50f) <= INSIDE) enter(c, s.brand, s.name, fenceId(s))
+                }
+            }
+        } catch (e: Exception) { Log.w("Geo", "poll", e) }
+    }
+
+    /** A fresh fix ~300 m from the visited store ends the visit, so the next arrival pings again. */
+    private fun checkLeft(c: Context, loc: Location) {
+        val lat = Store.get("visit.lat")?.toDoubleOrNull() ?: return
+        val lon = Store.get("visit.lon")?.toDoubleOrNull() ?: return
+        if (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos > 300_000_000_000L) return   // stale: proves nothing
+        if (dist(loc.latitude, loc.longitude, lat, lon) - loc.accuracy < CLOSE) return
+        Store.setAll(mapOf("visit.brand" to null, "visit.lat" to null, "visit.lon" to null, "visit.at" to null))
+        if (Store.get("inStoreCard") != null) leaveStore(c)   // its exit fence never came
+    }
+
     private fun dist(a: Double, b: Double, c: Double, d: Double) = FloatArray(1).also { Location.distanceBetween(a, b, c, d, it) }[0]
 
-    /** Called when a store fence fires. */
+    /** Called when a store fence fires or the 3-min fallback finds you inside one. */
     fun enter(ctx: Context, brand: String, name: String, fenceId: String) {
         val card = App.db.dao().cards().firstOrNull { it.brand == brand } ?: return
-        // Fences re-fire while you stay: notify once per visit. A visit older than 3 h is over even if its exit got lost.
-        val already = Store.get("inStoreBrand") == brand && Clock.now() - Store.long("inStoreAt", 0) < 3 * 3600_000L
-        Store.setAll(mapOf("inStoreCard" to card.id.toString(), "inStoreBrand" to brand, "inStoreName" to name, "inStoreFence" to fenceId,
-            "inStoreAt" to (if (already) Store.get("inStoreAt") else Clock.now().toString())))
+        val now = Clock.now()
+        // A visit older than 3 h is over even if its exit got lost.
+        val already = Store.get("inStoreBrand") == brand && now - Store.long("inStoreAt", 0) < 3 * 3600_000L
+        // One ping per visit for fence + fallback together; a new visit needs ~300 m away (checkLeft) or 2 h.
+        val seen = Store.get("visit.brand") == brand && now - Store.long("visit.at", 0) < VISIT_MS
+        val m = mutableMapOf<String, String?>("inStoreCard" to card.id.toString(), "inStoreBrand" to brand, "inStoreName" to name,
+            "inStoreFence" to fenceId, "inStoreAt" to (if (already) Store.get("inStoreAt") else now.toString()))
+        if (!seen) {
+            val ll = fenceId.split(":", limit = 3).getOrNull(1)?.split("_")
+            m += mapOf("visit.brand" to brand, "visit.lat" to ll?.getOrNull(0), "visit.lon" to ll?.getOrNull(1))
+        }
+        Store.setAll(m)
+        if (!seen) Store.setDurable("visit.at", now.toString())   // receiver process may die right after
         GuardService.refresh(ctx)
-        if (!already) CardOpen.notifyArrival(ctx, card, name.removeSuffix(" (saved)"))
+        if (!seen) CardOpen.notifyArrival(ctx, card, name.removeSuffix(" (saved)"))
     }
 
     fun exit(ctx: Context, fenceId: String) {

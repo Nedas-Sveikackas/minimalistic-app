@@ -44,10 +44,10 @@ class SwitchActivity : BlackActivity() {
             Page {
                 Title("Stillhome switch")
                 T(if (on) "App blocker is on" else "App blocker is off", 30.sp, if (on) White else Red)
-                T(if (on) "Gate, limits, lockdown, notification filter and grayscale are active."
+                T(if (on) "Gate, limits, lockdown, and notification filter are active."
                   else "Nothing is blocked or filtered. The home screen still works.", 15.sp, Dim)
                 Spacer(Modifier.height(16.dp))
-                Btn(if (on) "Turn it off" else "Turn it on") { setGuard(this@SwitchActivity, !on); on = !on }
+                ToggleRow("App blocker", sub = if (on) "On" else "Off", on = on, onToggle = { setGuard(this@SwitchActivity, !on); on = !on })
                 Spacer(Modifier.height(24.dp))
                 T("If the Stillhome home screen itself misbehaves, switch back to the Xiaomi launcher:", 15.sp, Dim)
                 Btn("Choose home app") {

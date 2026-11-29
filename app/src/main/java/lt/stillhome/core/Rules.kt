@@ -22,8 +22,9 @@ object Limits {
 
     /** Today's budget in minutes (never above the ceiling, whatever is stored). */
     fun budget(cat: String): Int { val l = of(cat); return Store.int("budget.${Cats.budgetCat(cat)}", l.default).coerceIn(0, l.ceiling) }
-    /** Longest session option the user allows for this category. */
-    fun sessionMax(cat: String): Int { val l = of(cat); return Store.int("sessionMax.${Cats.budgetCat(cat)}", l.sessions.last()).coerceAtMost(l.sessions.last()) }
+    /** Longest session, one value for every app (owner, 2026-11-08: Crunchyroll stopped at 30 min while others had 60).
+     *  Old per-category "sessionMax.<cat>" values are ignored. Default 60. */
+    fun sessionMax(@Suppress("UNUSED_PARAMETER") cat: String = ""): Int = Store.int("sessionMax", SESSIONS.last()).coerceIn(SESSIONS.first(), SESSIONS.last())
     fun sessionOptions(cat: String) = of(cat).sessions.filter { it <= sessionMax(cat) }
 
     /** 70% of the baseline average, rounded to the nearest option, within the ceiling. */
@@ -95,7 +96,7 @@ object Rules {
     fun isLoosening(key: String, old: String?, new: String?): Boolean {
         fun n(s: String?) = s?.toIntOrNull()
         return when {
-            key.startsWith("budget.") || key.startsWith("sessionMax.") || key == "tightenFloor" || key == "targetMin" ->
+            key.startsWith("budget.") || key.startsWith("sessionMax") || key == "tightenFloor" || key == "targetMin" ->
                 (n(new) ?: Int.MAX_VALUE) > (n(old) ?: defaultOf(key))
             key == "cooldownMult" || key == "escalation" || key == "autoTighten" || key == "countdown" || key == "reasonMin" ->
                 (n(new) ?: 0) < (n(old) ?: defaultOf(key))
@@ -127,7 +128,7 @@ object Rules {
 
     private fun defaultOf(key: String): Int = when {
         key.startsWith("budget.") -> Limits.of(key.removePrefix("budget.")).default
-        key.startsWith("sessionMax.") -> Limits.of(key.removePrefix("sessionMax.")).sessions.last()
+        key.startsWith("sessionMax") -> 60
         key == "tightenFloor" -> 20
         key == "targetMin" -> 120
         key == "cooldownMult" -> 2
@@ -179,6 +180,12 @@ object Rules {
     fun same(key: String, value: String?) = Store.get(key) == clamp(key, value)
 
     fun cancel(id: Long) = Pending.drop(App.app, id)
+
+    /** Switch flipped back while its change still waits: drop the wait (and its timer). True = there was one. */
+    fun undo(key: String): Boolean = pendingFor(key)?.let { cancel(it.id); true } ?: false
+
+    /** What a switch should show: the waiting value if a change waits, else the stored one. */
+    fun shown(key: String): String? = pendingFor(key)?.value ?: Store.get(key)
 
     /** The hour is over (wall clock AND monotonic clock, so moving the clock forward doesn't help). */
     fun isDue(c: ChangeRow, now: Long = Clock.now()) = now >= c.applyAt && Pending.monoLeft(App.app, c.id) <= 0

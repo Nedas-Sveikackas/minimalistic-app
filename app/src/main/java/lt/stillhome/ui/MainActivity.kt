@@ -150,10 +150,10 @@ class MainActivity : BlackActivity() {
         // Sent here by the guard: we are Home now, so open the Gate / Lock / Time's up on top.
         next?.let { next = null; intent.removeExtra(EXTRA_NEXT); startActivity(newTask(it)); return }
         // Things that must be dealt with before using the phone (none while the guard is off):
-        if (Guard.paused()) return
+        if (Guard.paused()) { if (Store.bool("setupDone", false) && lt.stillhome.core.Weekly.showNow()) startActivity(newTask(Intent(this, ReviewActivity::class.java))); return }
         when {
             !Store.bool("setupDone", false) -> startActivity(newTask(Intent(this, OnboardingActivity::class.java)))
-            Store.get("review.pending") != null || Store.get("baselineSummary") == "1" ->
+            lt.stillhome.core.Weekly.showNow() || Store.get("baselineSummary") == "1" ->
                 startActivity(newTask(Intent(this, ReviewActivity::class.java).putExtra("baseline", Store.get("baselineSummary") == "1")))
             Store.get("intentCheck") != null && Clock.now() - Store.long("intentCheckAt", 0) > 5000 -> startActivity(newTask(Intent(this, GateActivity::class.java)
                 .putExtra("mode", "intent").putExtra("session", Store.long("intentCheck", 0))))
@@ -166,7 +166,11 @@ fun newTask(i: Intent): Intent = i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
 /** Open an app from the launcher: gated apps go straight to the Gate (no flash of the app). */
 fun android.content.Context.openApp(pkg: String) {
-    // App group blocked right now: straight to the lock screen, even for apps that are otherwise free.
+    // Blocked hours (hold even with the blocker off), then app groups: straight to the lock screen.
+    lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) ->
+        startActivity(newTask(Intent(this, GateActivity::class.java).putExtra("target", pkg).putExtra("pkg", pkg)
+            .putExtra("cat", Cats.of(pkg)).putExtra("mode", "lock").putExtra("why", why).putExtra("until", until))); return
+    }
     lt.stillhome.core.Groups.blockedNow(this, pkg)?.let { (why, until) ->
         if (!Guard.paused()) { startActivity(newTask(Intent(this, GateActivity::class.java).putExtra("target", pkg).putExtra("pkg", pkg)
             .putExtra("cat", Cats.of(pkg)).putExtra("mode", "lock").putExtra("why", why).putExtra("until", until))); return }
@@ -256,11 +260,14 @@ private fun Home(s: HomeStatus, x: HomeExtras, onSwipeUp: () -> Unit) {
             val cardName = remember(cardId) { cardId?.let { App.db.dao().card(it)?.name } }
             // Top part takes what's left after the apps + search; the calendar shrinks to fit, never pushing search off screen.
             Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            HomeHeader(x.date, cardName) { cardId?.let { lt.stillhome.cards.CardOpen.open(ctx, it) } }
+            HomeHeader(x.date, cardName, onCard = { cardId?.let { lt.stillhome.cards.CardOpen.open(ctx, it) } }, onDay = { JournalActivity.open(ctx) })
             // Screen time from Android's usage events (what Digital Wellbeing counts); own count until the first load.
             val used = x.usedMs ?: s.usedMs
             val pie = x.pie
             ScreenTimeCard(used, s.goalMs, used > s.goalMs, pie, s.budgets, s.focus) { UsageActivity.open(ctx, "screen") }
+            val weekGoals = storeMap.let { if (lt.stillhome.core.Weekly.duringWeek()) lt.stillhome.core.Weekly.goals() else emptyList() }
+            if (weekGoals.isNotEmpty()) WeekGoalsCard(weekGoals, storeMap.let { lt.stillhome.core.Weekly.done() },
+                onTick = { lt.stillhome.core.Weekly.tick(it) }, onMore = { open(SettingsActivity::class.java, "weekly") })
             CalendarCard(x, Modifier.weight(1f, fill = false))   // tap = Google Calendar; drag = scroll the day right here
             }
             AppsCard(pinned, showPlus = pinned.size < 6, showFocus = Store.bool("focusShortcut", false) && !Guard.focusActive(),
@@ -276,7 +283,7 @@ private fun Home(s: HomeStatus, x: HomeExtras, onSwipeUp: () -> Unit) {
                     if (s.newCount > 0) Pill("${s.newCount} new", H.Card, H.Ink) { open(DigestActivity::class.java) }
                 }
             }
-            SearchPill(onSwipeUp)
+            SearchPill(onClick = onSwipeUp)
         }
         }
     }

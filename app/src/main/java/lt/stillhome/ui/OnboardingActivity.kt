@@ -183,7 +183,7 @@ class OnboardingActivity : BlackActivity() {
                 Title("What do you want to improve?")
                 val s = m["goals"] ?: emptySet()
                 Chips(goalsOpts, s) { m["goals"] = if (it in s) s - it else s + it }
-                if (s.isNotEmpty() || !a["q3.other"].isNullOrBlank()) Rule("Each goal gets a 1–5 rating in the Sunday review")
+                if (s.isNotEmpty() || !a["q3.other"].isNullOrBlank()) Rule("Shown as your long-term goals in the weekly review")
             }
             4 -> {
                 Title("What pulls you most?")
@@ -304,7 +304,7 @@ class OnboardingActivity : BlackActivity() {
             if ("While studying" in (m["when"] ?: emptySet()) || "suggest focus mode" in (1..7).mapNotNull { a["q$it.otherRule"] })
                 T("• “focus” shortcut on home", 15.sp)
             val goals = (m["goals"] ?: emptySet()) + listOfNotNull(a["q3.other"]?.takeIf { it.isNotBlank() })
-            if (goals.isNotEmpty()) T("• Weekly 1–5 rating: ${goals.joinToString()}", 15.sp)
+            if (goals.isNotEmpty()) T("• Long-term goals (weekly review): ${goals.joinToString()}", 15.sp)
             T("• Defaults: Social 45 · Video 60 · Games 45 · Shops 15 min/day, cooldown 2×, auto-tighten −5 min/week", 15.sp, Dim)
             Section("School hours (Mon–Fri, editable)")
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {

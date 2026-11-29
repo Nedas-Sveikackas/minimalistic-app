@@ -42,7 +42,12 @@ data class Group(val id: String, val name: String, val on: Boolean, val always: 
 object Groups {
     fun key(id: String) = "group.$id"
     fun ids() = Store.list("groupIds")
-    fun all(): List<Group> = ids().mapNotNull { id -> Store.get(key(id))?.let { Group.decode(id, it) } }
+    fun all(): List<Group> {
+        val snap = Store.map.value
+        allCache?.let { (s, v) -> if (s === snap) return v }
+        return ids().mapNotNull { id -> Store.get(key(id))?.let { Group.decode(id, it) } }.also { allCache = snap to it }
+    }
+    @Volatile private var allCache: Pair<Map<String, String>, List<Group>>? = null
     fun get(id: String) = Store.get(key(id))?.let { Group.decode(id, it) }
     fun newId() = "g${Clock.now()}"
     fun register(id: String) { if (id !in ids()) Store.setList("groupIds", ids() + id) }
