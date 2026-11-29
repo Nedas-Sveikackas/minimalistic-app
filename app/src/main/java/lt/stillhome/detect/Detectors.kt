@@ -20,6 +20,7 @@ class Snapshot(root: AccessibilityNodeInfo) {
     val descs = ArrayList<String>()
     val texts = ArrayList<Pair<String, Rect>>()
     var selectedTab: String? = null
+    val selectedDescs = ArrayList<String>()   // label of every selected node (apps without view ids, eg Facebook tabs)
     var urlBar: String? = null
     var barTitle: String? = null   // Settings/Security page title (action_bar_title / _expand)
     private var count = 0
@@ -37,6 +38,7 @@ class Snapshot(root: AccessibilityNodeInfo) {
             if (rid.endsWith("_tab")) curTab = rid
         }
         if (n.isSelected && curTab != null) selectedTab = curTab
+        if (n.isSelected) (n.contentDescription ?: n.text)?.toString()?.takeIf { it.isNotEmpty() }?.let { selectedDescs.add(it) }
         if (n.isVisibleToUser) {
             n.contentDescription?.let { descs.add(it.toString()) }
             n.text?.let { t -> Rect().also { n.getBoundsInScreen(it) }.let { texts.add(t.toString() to it) } }
@@ -54,37 +56,36 @@ object Detectors {
     const val IG = "com.instagram.android"
     const val SNAP = "com.snapchat.android"
     const val YT = "com.google.android.youtube"
+    const val FB = "com.facebook.katana"
+    const val TT = "com.zhiliaoapp.musically"
 
     /** Apps that have an in-app detector and therefore a "chats free" option. */
     val withDetector = setOf(IG, SNAP)
 
-    fun chatsFree(pkg: String) = pkg in withDetector && Store.str("mode.$pkg", "chats") == "chats"
+    /** Apps listed in Reels-only mode: the ones above plus YouTube (only Shorts blocked, rest free). */
+    val reelsApps = withDetector + setOf(YT, FB, TT)
+    /** Instagram / Snapchat start in reels-only; YouTube, Facebook and TikTok start as whole gated apps. */
+    private fun defaultMode(pkg: String) = if (pkg in withDetector) "chats" else "whole"
+
+    fun chatsFree(pkg: String) = pkg in reelsApps && Store.str("mode.$pkg", defaultMode(pkg)) == "chats"
 
     /** Classify the current screen of a gated app (or Chrome). */
     fun classify(pkg: String, s: Snapshot): Screen = when (pkg) {
         IG -> if (chatsFree(pkg)) instagram(s) else Screen(Kind.METERED, "Instagram")
         SNAP -> if (chatsFree(pkg)) snapchat(s) else Screen(Kind.METERED, "Snapchat")
         YT -> youtube(s)
+        FB -> if (chatsFree(pkg)) facebook(s) else Screen(Kind.METERED, "Facebook")
+        TT -> if (chatsFree(pkg)) tiktok(s) else Screen(Kind.METERED, "TikTok")
         Cats.CHROME -> chrome(s)
         else -> Screen(Kind.METERED, "whole app")
     }
 
     // Instagram — order matters: overlays (story viewer, reel player) sit on top of the tab pages.
+    // Owner's call (2026-11-07): like Snapchat, Instagram is free to use; only Reels goes through the Gate.
     private fun instagram(s: Snapshot): Screen = when {
-        s.has("reel_viewer_title", "reel_viewer_text_container") -> Screen(Kind.METERED, "Stories")
         s.has("clips_video_container", "clips_media_component") -> Screen(Kind.METERED, "Reels")
-        s.has("row_thread_composer_edittext") -> Screen(Kind.FREE, "Chat thread")
-        s.has("camera_shutter_button") ->
-            // The DM camera shows "Message <name>" as header_title; the story camera has no header.
-            if (s.has("header_title")) Screen(Kind.FREE, "DM camera") else Screen(Kind.METERED, "Story camera")
-        s.selectedTab == "direct_tab" -> Screen(Kind.FREE, "Inbox")
-        s.selectedTab == "feed_tab" -> Screen(Kind.METERED, "Feed")
         s.selectedTab == "clips_tab" -> Screen(Kind.METERED, "Reels")
-        s.selectedTab == "search_tab" -> Screen(Kind.METERED, "Explore")
-        s.selectedTab == "profile_tab" -> Screen(Kind.METERED, "Profile")
-        s.has("row_profile_header_imageview", "profile_header_full_name_above_vanity") -> Screen(Kind.METERED, "Profile")
-        s.has("action_bar_search_edit_text") -> Screen(Kind.METERED, "Explore")
-        else -> Screen(Kind.UNKNOWN, "unknown")
+        else -> Screen(Kind.FREE, s.selectedTab ?: "other")
     }
 
     // Snapchat — the page title ("Chat"/"Stories"/"Spotlight") stays in the tree under the media viewer ("opera").
@@ -112,9 +113,29 @@ object Detectors {
         }
     }
 
+    // Facebook — no view ids, only content descriptions (dumps 2026-11-08). Reels tab is "Reels, tab 3 of 5";
+    // the reel player has "Reels tab details" / "View <name>'s reels". Feed, Messaging, Notifications stay free.
+    private fun facebook(s: Snapshot): Screen = when {
+        s.selectedDescs.any { it.startsWith("Reels, tab") || it.startsWith("Video, tab") } -> Screen(Kind.METERED, "Reels")
+        s.descs.any { it == "Reels tab details" || it == "Navigate to your Reels profile" ||
+            (it.startsWith("View ") && it.endsWith("'s reels")) } -> Screen(Kind.METERED, "Reels")
+        else -> Screen(Kind.FREE, "Facebook")
+    }
+
+    // TikTok — ids are obfuscated and change per update, so go by descriptions (dumps 2026-11-08).
+    // Any video player (For You, Following, Friends, a video opened from a profile) is gated; Inbox, chats, profile are free.
+    private fun tiktok(s: Snapshot): Screen = when {
+        s.descs.any { it.startsWith("Like video") || it.startsWith("Share video") || it.startsWith("Read or add comments") } ->
+            Screen(Kind.METERED, "Videos")
+        s.selectedDescs.any { it == "Home" || it == "Friends" || it == "For You" || it == "Following" } -> Screen(Kind.METERED, "Videos")
+        else -> Screen(Kind.FREE, "TikTok")
+    }
+
     // YouTube — Shorts player is blocked; everything else spends the Video budget.
+    // Reels-only on: the rest of YouTube is free (owner, 2026-11-08).
     private fun youtube(s: Snapshot): Screen =
         if (s.has("reel_watch_fragment_root", "reel_recycler", "reel_player_page_container")) Screen(Kind.BLOCK, "Shorts")
+        else if (chatsFree(YT)) Screen(Kind.FREE, "YouTube")
         else Screen(Kind.METERED, "YouTube")
 
     // ---------- Chrome ----------

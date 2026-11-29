@@ -74,6 +74,12 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import android.view.HapticFeedbackConstants
@@ -129,7 +135,7 @@ fun Section(text: String) { Spacer(Modifier.height(12.dp)); T(text, 14.sp, Dim) 
 @Composable
 fun Btn(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        modifier.border(1.5.dp, if (enabled) White else Faint, RoundedCornerShape(24.dp))
+        modifier.heightIn(min = 48.dp).border(1.5.dp, if (enabled) White else Faint, RoundedCornerShape(24.dp))
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) { T(text, 16.sp, if (enabled) White else Faint) }
@@ -138,9 +144,10 @@ fun Btn(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, on
 @Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.border(1.dp, if (selected) White else Faint, RoundedCornerShape(18.dp))
+        Modifier.heightIn(min = 44.dp).border(1.dp, if (selected) White else Faint, RoundedCornerShape(18.dp))
             .background(if (selected) Color(0xFF1C1C1C) else Black, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) { T(text, 15.sp, if (selected) White else Dim) }
 }
 
@@ -279,7 +286,8 @@ abstract class BlackActivity : ComponentActivity() {
  * Drawn by hand to fit the black screens: thin track, hour ticks, a white knob that swells while held, a haptic tick per step.
  */
 @Composable
-fun TimeSlider(options: List<Int>, value: Int, onChange: (Int) -> Unit, onDone: (Int) -> Unit = {}) {
+fun TimeSlider(options: List<Int>, value: Int, onChange: (Int) -> Unit,
+               fmt: (Int) -> String = { lt.stillhome.core.fmtDur(it * 60_000L) }, onDone: (Int) -> Unit = {}) {
     if (options.isEmpty()) return
     val last = options.lastIndex
     fun indexOf(v: Int) = options.indexOfFirst { it >= v }.let { if (it < 0) last else it }
@@ -299,7 +307,7 @@ fun TimeSlider(options: List<Int>, value: Int, onChange: (Int) -> Unit, onDone: 
     val span = options.last() - options.first()
     val ticks = options.indices.filter { i -> if (last <= 12) true else span >= 120 && options[i] % 60 == 0 }
     Column(Modifier.fillMaxWidth()) {
-        Text(lt.stillhome.core.fmtDur(cur * 60_000L), color = White, fontSize = 30.sp, fontFamily = Inter, fontWeight = FontWeight.SemiBold,
+        Text(fmt(cur), color = White, fontSize = 30.sp, fontFamily = Inter, fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.5).sp, style = TextStyle(fontFeatureSettings = "tnum"))
         if (last == 0) return@Column
         fun move(i: Int) {
@@ -312,7 +320,7 @@ fun TimeSlider(options: List<Int>, value: Int, onChange: (Int) -> Unit, onDone: 
         Box(Modifier.fillMaxWidth().height(52.dp)
             // Screen readers: announce the step position and let volume keys / swipes move it.
             .semantics {
-                stateDescription = lt.stillhome.core.fmtDur(cur * 60_000L)
+                stateDescription = fmt(cur)
                 progressBarRangeInfo = ProgressBarRangeInfo(idx.intValue.toFloat(), 0f..last.toFloat(), (last - 1).coerceAtLeast(0))
                 setProgress { v -> move(v.roundToInt().coerceIn(0, last)); done(options[idx.intValue]); true }
             }
@@ -352,12 +360,30 @@ fun TimeSlider(options: List<Int>, value: Int, onChange: (Int) -> Unit, onDone: 
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-            T(lt.stillhome.core.fmtDur(options.first() * 60_000L), 12.sp, Dim)
+            T(fmt(options.first()), 12.sp, Dim)
             Spacer(Modifier.weight(1f))
-            T(lt.stillhome.core.fmtDur(options.last() * 60_000L), 12.sp, Dim)
+            T(fmt(options.last()), 12.sp, Dim)
         }
     }
 }
 
 /** Quiz answers are stored as hours ("2.25", old ones "10+"): show them as "2h 15m". */
 fun hoursText(h: String): String = h.toDoubleOrNull()?.let { lt.stillhome.core.fmtDur((it * 60).toLong() * 60_000L) } ?: if (h == "?") h else "$h h"
+
+/** Round floating + like the phone's alarm app. Sits bottom right over the page; sinks a little under the finger. */
+@Composable
+fun Fab(bg: Color, fg: Color, desc: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val down by press.collectIsPressedAsState()
+    val s by animateFloatAsState(if (down) 0.9f else 1f, spring(dampingRatio = 0.5f, stiffness = 600f), label = "fab")
+    Box(modifier.size(54.dp).graphicsLayer { scaleX = s; scaleY = s }
+        .shadow(10.dp, CircleShape).clip(CircleShape).background(bg)
+        .semantics { contentDescription = desc; role = Role.Button }
+        .clickable(interactionSource = press, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        // Drawn, not a text "+": the font's + sits off centre.
+        Box(Modifier.size(width = 20.dp, height = 2.2.dp).clip(CircleShape).background(fg))
+        Box(Modifier.size(width = 2.2.dp, height = 20.dp).clip(CircleShape).background(fg))
+    }
+}
+

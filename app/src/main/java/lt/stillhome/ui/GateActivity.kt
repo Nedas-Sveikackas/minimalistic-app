@@ -65,8 +65,36 @@ private fun GateRoot(x: Bundle, home: () -> Unit, finish: () -> Unit) {
     val pkg = x.getString("pkg") ?: target
     when (x.getString("mode") ?: "gate") {
         "timesup", "intent" -> IntentCheck(x.getLong("session"), x.getString("mode") == "timesup", home)
+        "timer" -> TimerPage(pkg, x.getBoolean("over"), home, finish)
         "lock" -> LockPage(target, pkg, x.getString("cat") ?: Cats.of(pkg), x.getString("why") ?: "", x.getLong("until"), home)
         else -> GatePage(target, pkg, x.getString("cat") ?: Cats.of(pkg), home, finish)
+    }
+}
+
+/** Social media timer: pick how many minutes, then the app opens; when they run out it closes. */
+@Composable
+private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val name = remember(pkg) { Apps.label(ctx, pkg) }
+    var minutes by remember { mutableIntStateOf(Store.int("socialTimer.last", 10).coerceIn(1, 60)) }
+    BackHandler { home() }
+    Page {
+        Title(name)
+        if (over) T("Time's up.", 18.sp, Red)
+        T("How many minutes do you want $name open?", 18.sp, White)
+        T("When they run out, $name closes.", 13.sp, Dim)
+        Spacer(Modifier.height(16.dp))
+        TimeSlider(lt.stillhome.core.SocialTimer.options, minutes, onChange = { minutes = it })
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Btn("Open for $minutes min") {
+                lt.stillhome.core.SocialTimer.start(pkg, minutes)
+                Store.set("socialTimer.last", minutes.toString())
+                Apps.launch(ctx, pkg)
+                finish()
+            }
+            Btn("Cancel") { home() }
+        }
     }
 }
 
@@ -98,11 +126,9 @@ private fun GatePage(target: String, pkg: String, cat: String, home: () -> Unit,
     var reasonCat by remember { mutableStateOf("") }
     var otherCat by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
-    // Presets 5/10/15/30 or Custom (1..top). Never above the category's "longest session" setting, max 60.
+    // One slider, 1 min up to the "longest session" setting (same for every app, max 60). Starts at 5 min.
     val top = remember(decision) { (decision.options.maxOrNull() ?: Limits.sessionMax(cat)).coerceIn(1, 60) }
-    val presets = remember(top) { listOf(5, 10, 15, 30).filter { it <= top } }
-    var minutes by remember { mutableIntStateOf(presets.firstOrNull() ?: top) }
-    var custom by remember { mutableStateOf(presets.isEmpty()) }
+    var minutes by remember { mutableIntStateOf(5.coerceAtMost(top)) }
     var left by remember { mutableIntStateOf(Store.int("countdown", 10)) }
     LaunchedEffect(target) { while (left > 0) { delay(1000); left-- } }
 
@@ -117,7 +143,7 @@ private fun GatePage(target: String, pkg: String, cat: String, home: () -> Unit,
 
     Page {
         Title(name)
-        if (Guard.inBaseline()) T("Baseline week: no limits yet, reasons are logged.", 13.sp, Dim)
+        T("When the time ends, $name locks for as long as you picked.", 13.sp, Dim)
         Section("Reason")
         Chips(listOf("reply to someone", "friends", "school", "work", "posting", "look something up", "news", "a video I chose",
             "learn something", "music", "boredom", "habit", "stress", "avoiding a task", "Other"), setOf(reasonCat)) { reasonCat = it }
@@ -131,10 +157,7 @@ private fun GatePage(target: String, pkg: String, cat: String, home: () -> Unit,
             similar -> T("Too close to one of your last 5 reasons. Say what you'll actually do.", 13.sp, Red)
         }
         Section("How long")
-        Chips(presets.map { "$it min" } + "Custom", setOf(if (custom) "Custom" else "$minutes min")) { c ->
-            if (c == "Custom") custom = true else { custom = false; minutes = c.removeSuffix(" min").toInt() }
-        }
-        if (custom) TimeSlider((1..top).toList(), minutes, onChange = { minutes = it })
+        TimeSlider((1..top).toList(), minutes, onChange = { minutes = it })
         if (needWords) T("$words / $LONG_WORDS words (needed for more than 15 min)", 13.sp, if (fewWords) Dim else White)
         if (decision.remainingMin != Int.MAX_VALUE) T("${decision.remainingMin} min of ${Cats.budgetCat(cat)} left today", 13.sp, Dim)
         Spacer(Modifier.height(16.dp))

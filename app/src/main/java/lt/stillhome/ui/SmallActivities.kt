@@ -104,6 +104,11 @@ class BarcodeActivity : BlackActivity() {
         window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val card = App.db.dao().card(intent.getLongExtra("card", 0)) ?: return finish()
+        // Store has its own app: open it straight away (with the no-Gate checkout pass when inside the store).
+        if (intent.getBooleanExtra("app", false)) lt.stillhome.cards.CardOpen.storeApp(this, card)?.let { pkg ->
+            if (Store.get("inStoreBrand") == card.brand) Guard.startPass(pkg, Store.str("inStoreName", card.brand))
+            Apps.launch(this, pkg); return finish()
+        }
         val dm = resources.displayMetrics
         val bmp: Bitmap? = if (card.appPkg.isEmpty()) Barcodes.render(card.number, card.format, dm.widthPixels - 80, dm.widthPixels / 2) else null
         setContent {

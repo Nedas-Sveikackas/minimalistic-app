@@ -184,6 +184,60 @@ fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content:
     )
 }
 
+/** Dim label at the top of a card ("Screen time"), with an optional thing on the right (a pill, a hint). */
+@Composable
+fun CardLabel(text: String, end: (@Composable () -> Unit)? = null) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Tx(text, 14.sp, H.Sub, FontWeight.Medium, Modifier.weight(1f))
+        end?.invoke()
+    }
+
+/** Big hero number with a dim word next to it ("6h 31m" + "of 2h"); red when over the limit. */
+@Composable
+fun Hero(big: String, small: String = "", warn: Boolean = false) =
+    Row(verticalAlignment = Alignment.Bottom) {
+        Tx(big, 30.sp, if (warn) H.Warn else H.Ink, FontWeight.SemiBold)
+        if (small.isNotEmpty()) { Spacer(Modifier.width(8.dp)); Tx(small, 15.sp, H.Sub, modifier = Modifier.padding(bottom = 6.dp)) }
+    }
+
+/** Row of stat columns split by thin lines: value big, dim label under it (optionally with the bar's color dot). */
+@Composable
+fun StatRow(items: List<Pair<String, String>>, dots: Boolean = false, valueSize: TextUnit = 17.sp) =
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        items.forEachIndexed { i, (value, label) ->
+            if (i > 0) Box(Modifier.width(1.dp).height(if (valueSize.value > 20) 44.dp else 34.dp).background(H.Line))
+            Column(Modifier.weight(1f).padding(start = if (i > 0) 12.dp else 0.dp, end = 4.dp)) {
+                Tx(value, valueSize, H.Ink, FontWeight.SemiBold)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (dots) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(H.Seg[i.coerceAtMost(H.Seg.lastIndex)]))
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Tx(label, 12.sp, H.Sub)
+                }
+            }
+        }
+    }
+
+/** Goal row with a tick circle (filled white = done). [onClick] null = read only. */
+@Composable
+fun TickRow(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) =
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+        .then(if (onClick != null) Modifier.homeClick(onClick) else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(20.dp).clip(CircleShape).then(if (on) Modifier.background(H.Ink) else Modifier.border(1.5.dp, H.Sub, CircleShape)),
+            contentAlignment = Alignment.Center) {
+            if (on) Canvas(Modifier.size(10.dp)) {
+                val w = size.width; val h = size.height; val sw = 1.8.dp.toPx()
+                drawLine(H.Bg, Offset(0f, h * 0.55f), Offset(w * 0.38f, h * 0.9f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(H.Bg, Offset(w * 0.38f, h * 0.9f), Offset(w, h * 0.12f), sw, androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Tx(text, 15.sp, if (on) H.Sub else H.Ink, modifier = Modifier.weight(1f), maxLines = 2)
+    }
+
 /** Small rounded label ("59m", "Now · 21:00–21:30"). */
 @Composable
 fun Pill(text: String, bg: Color, fg: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) =
@@ -199,11 +253,14 @@ private fun mins(m: Int) = fmtDur(m * 60_000L)
 
 /** "Tuesday" + "3 November", text only (Settings = long-press anywhere, or the app list). */
 @Composable
-fun HomeHeader(date: java.time.LocalDate, card: String? = null, onCard: () -> Unit = {}) {
+fun HomeHeader(date: java.time.LocalDate, card: String? = null, onCard: () -> Unit = {}, onDay: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        // Tap the day = the day journal (JournalActivity).
         Column(Modifier.weight(1f)) {
+          Column(Modifier.clip(RoundedCornerShape(12.dp)).homeClick(onDay)) {
             Tx(date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH), 30.sp, H.Ink, FontWeight.SemiBold)
             Tx("${date.dayOfMonth} ${date.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ENGLISH)}", 14.sp, H.Sub)
+          }
         }
         // In a store with a saved card: a small button top right that pops in and opens the card.
         var lastCard by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(card ?: "") }   // keep the name while it animates out
@@ -229,10 +286,7 @@ fun ScreenTimeCard(usedMs: Long, goalMs: Long, over: Boolean, slices: List<Slice
                    onClick: (() -> Unit)? = null) {
     val pct = if (goalMs > 0) (usedMs * 100 / goalMs).toInt() else 0
     HCard(onClick = onClick) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Tx("Screen time", 14.sp, H.Sub, FontWeight.Medium, Modifier.weight(1f))
-            Pill("$pct% used", if (over) H.WarnSoft else H.AccentSoft, if (over) H.Warn else H.Accent)
-        }
+        CardLabel("Screen time") { Pill("$pct% used", if (over) H.WarnSoft else H.AccentSoft, if (over) H.Warn else H.Accent) }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             Tx(fmtDur(usedMs), 30.sp, if (over) H.Warn else H.Ink, FontWeight.SemiBold)
@@ -243,20 +297,7 @@ fun ScreenTimeCard(usedMs: Long, goalMs: Long, over: Boolean, slices: List<Slice
         SplitBar(usedMs, goalMs, over, slices)
         if (slices.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                slices.forEachIndexed { i, s ->
-                    if (i > 0) Box(Modifier.width(1.dp).height(34.dp).background(H.Line))
-                    Column(Modifier.weight(1f).padding(start = if (i > 0) 12.dp else 0.dp, end = 4.dp)) {
-                        Tx(mins(s.min), 17.sp, H.Ink, FontWeight.SemiBold)
-                        Spacer(Modifier.height(2.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(H.Seg[i.coerceAtMost(H.Seg.lastIndex)]))
-                            Spacer(Modifier.width(5.dp))
-                            Tx(s.label, 12.sp, H.Sub)
-                        }
-                    }
-                }
-            }
+            StatRow(slices.map { mins(it.min) to it.label }, dots = true)
         }
         if (budgets.isNotEmpty() || focus != null) {
             Spacer(Modifier.height(14.dp))
@@ -288,6 +329,19 @@ private fun SplitBar(usedMs: Long, goalMs: Long, over: Boolean, slices: List<Sli
                 drawRect(H.Seg[i.coerceAtMost(H.Seg.lastIndex)], Offset(x, 0f), Size((if (i < slices.lastIndex) w - gap else w).coerceAtLeast(0f), size.height))
                 x += w
             }
+        }
+    }
+}
+
+/** This week's goals from the weekly review, each with a tick circle. Tap a goal = done / not done; "+ N more" = Settings. */
+@Composable
+fun WeekGoalsCard(goals: List<String>, done: Set<String>, onTick: (String) -> Unit, onMore: () -> Unit) {
+    HCard {
+        CardLabel("This week") { Pill("${goals.count { it in done }} of ${goals.size}", H.AccentSoft, H.Accent) }
+        Spacer(Modifier.height(4.dp))
+        goals.take(4).forEach { g -> TickRow(g, g in done) { onTick(g) } }
+        if (goals.size > 4) Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).homeClick(onMore), contentAlignment = Alignment.CenterStart) {
+            Tx("+ ${goals.size - 4} more", 14.sp, H.Sub)
         }
     }
 }
@@ -469,7 +523,7 @@ fun AppsCard(pinned: List<AppEntry>, showPlus: Boolean, showFocus: Boolean,
 
 /** Floating search pill at the bottom: opens the app list. */
 @Composable
-fun SearchPill(onClick: () -> Unit) {
+fun SearchPill(label: String = "search", onClick: () -> Unit) {
     Row(
         // Same look as the search field in the app list: black, thin grey outline, magnifier, "search".
         Modifier.padding(horizontal = 4.dp).fillMaxWidth().requiredHeight(50.dp).clip(CircleShape).background(Black)
@@ -482,6 +536,6 @@ fun SearchPill(onClick: () -> Unit) {
             drawLine(Dim, Offset(r * 1.75f + 2f, r * 1.75f + 2f), Offset(size.width - 2f, size.height - 2f), 1.5.dp.toPx())
         }
         Spacer(Modifier.width(12.dp))
-        Tx("search", 18.sp, Faint)
+        Tx(label, 18.sp, Faint)
     }
 }

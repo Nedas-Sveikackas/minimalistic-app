@@ -34,12 +34,12 @@ import lt.stillhome.ui.GateActivity
 import lt.stillhome.ui.LabelActivity
 import lt.stillhome.ui.MainActivity
 import lt.stillhome.ui.ReviewActivity
-import java.time.DayOfWeek
+import lt.stillhome.core.Weekly
 
 /**
  * The always-on part: its foreground notification IS the lock-screen status line.
  * A 1-second ticker (no exact alarms) drives session expiry, warnings, metering, screen time,
- * digest times, the Sunday review, baseline end, weekly auto-tighten and the 24 h queue.
+ * digest times, the weekly review, baseline end, weekly auto-tighten and the 24 h queue.
  * HyperOS may still kill it; BOOT_COMPLETED, the accessibility service and the launcher all restart it.
  */
 class GuardService : Service() {
@@ -61,6 +61,8 @@ class GuardService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var screenOn = true
     private var tickCount = 0L
+    private var lastFlush = 0L; private var lastMinute = 0L; private var lastPrune = 0L
+    private var wasLocked = false
     private val meterBuf = HashMap<String, Long>()
     private var screenBuf = 0L
     private val warned = HashSet<Long>()
@@ -69,7 +71,10 @@ class GuardService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; flush() }
-                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> screenOn = true
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    val wake = !screenOn; screenOn = true
+                    if (wake && running) { main.removeCallbacks(ticker); main.post(ticker) }   // back to 1 s right away
+                }
             }
         }
     }
@@ -107,7 +112,7 @@ class GuardService : Service() {
         try {
             startForeground(NOTIF_ID, buildStatus(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } catch (e: Exception) { Log.w("GuardService", "startForeground failed: $e"); return START_STICKY }
-        if (!running) { running = true; main.post(ticker); Geo.refresh(this) }
+        if (!running) { running = true; main.post(ticker); lt.stillhome.cards.CardOpen.seedWallet(); Geo.refresh(this) }
         else notifyStatus()
         return START_STICKY   // restart after HyperOS kills us
     }
@@ -121,7 +126,7 @@ class GuardService : Service() {
     private val ticker = object : Runnable {
         override fun run() {
             try { tick() } catch (e: Exception) { Log.e("GuardService", "tick", e) }
-            main.postDelayed(this, 1000)
+            main.postDelayed(this, if (screenOn) 1000 else 5000)   // screen off: nothing to watch, wake less
         }
     }
 
@@ -129,10 +134,16 @@ class GuardService : Service() {
         tickCount++
         val now = Clock.now()
 
+        // blocked hours / strict focus: the second it starts, kick the app already open (no event needed),
+        // then every 5 s make sure the 1.5 s lock check is still running
+        val locked = lt.stillhome.core.BlockHours.until(now) != null || Guard.focusStrict(now)
+        if (locked && (!wasLocked || tickCount % 5 == 0L)) GuardA11yService.instance?.lockRunning(justStarted = !wasLocked)
+        wasLocked = locked
+
         if (Guard.paused()) {   // master switch off: only keep counting screen time
             if (screenOn) screenBuf++
-            if (tickCount % 30 == 0L) flush()
-            if (tickCount % 60 == 1L) notifyStatus()
+            if (now - lastFlush >= 30_000) { lastFlush = now; flush() }
+            if (now - lastMinute >= 60_000) { lastMinute = now; notifyStatus(); Geo.poll(this); weeklyReview(now); GuardA11yService.instance?.recheck() }
             return
         }
 
@@ -165,23 +176,24 @@ class GuardService : Service() {
                 }
             }
         }
-        if (tickCount % 30 == 0L) flush()
+        if (now - lastFlush >= 30_000) { lastFlush = now; flush() }
 
         // 4. once a minute: status notification + slow jobs
-        if (tickCount % 60 == 1L) minute(now)
+        if (now - lastMinute >= 60_000) { lastMinute = now; minute(now) }
     }
 
     private fun minute(now: Long) {
         Pending.remindDue(this)   // safety net for the "still want it?" alarm (never auto-applies)
         GuardA11yService.instance?.recheck()   // a group's blocked time may have just started for the app in front
         notifyStatus()
+        Geo.poll(this)   // store card fallback, self-limited to every 3 min
         digestTimes(now)
         weeklyReview(now)
         baselineEnd(now)
         autoTighten(now)
         passExpiry(now)
         lt.stillhome.core.ScreenTime.catchUpDaily(this)   // once a day: the launcher process can live for weeks
-        if (tickCount % 3600 == 1L) { App.db.dao().pruneDigest(now - 14 * 86400_000L); App.db.dao().pruneNotifLog(now - 60 * 86400_000L) }
+        if (now - lastPrune >= 3600_000) { lastPrune = now; App.db.dao().pruneDigest(now - 14 * 86400_000L); App.db.dao().pruneNotifLog(now - 60 * 86400_000L) }
     }
 
     private fun flush() {
@@ -206,11 +218,10 @@ class GuardService : Service() {
     }
 
     private fun weeklyReview(now: Long) {
-        if (Clock.dayOfWeek(now) != DayOfWeek.SUNDAY || Clock.minuteOfDay(now) < 20 * 60) return
         if (Guard.phase() == "setup") return
-        val week = Clock.day(now)
-        if (Store.get("review.shown") == week) return
-        Store.set("review.shown", week); Store.set("review.pending", week)
+        if (Store.get("review.pending") != null) { if (Weekly.skipOver(now)) openActivity(Intent(this, ReviewActivity::class.java)); return }
+        if (!Weekly.due(now)) return
+        Weekly.markShown(now)
         openActivity(Intent(this, ReviewActivity::class.java))
     }
 

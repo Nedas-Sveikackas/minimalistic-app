@@ -17,6 +17,13 @@ class App : Application() {
         Store.init(this)
         db = AppDb.get(this)
         createChannels()
+        // One-off (2026-11-06): the emergency pass got used up while testing it, give today's back once.
+        if (Store.get("essayPassRefund1") == null) Store.setAll(mapOf("essayPassDay" to null, "essayPassUntil" to null, "essayPassRefund1" to "1"))
+        // One-off (2026-11-12): Hevy + Google were on the hidden list, so search couldn't find them. Bring them back once.
+        if (Store.get("unhideHevyGoogle1") == null) {
+            Store.setAll(mapOf("hiddenApps" to (Store.list("hiddenApps") - "com.hevy" - "com.google.android.googlequicksearchbox").joinToString("\n"),
+                "unhideHevyGoogle1" to "1"))
+        }
         lt.stillhome.service.Pending.migrate()   // old system allowed several pending changes: keep the newest
         GuardService.start(this)
         lt.stillhome.core.ScreenTimeWorker.schedule(this)   // daily screen-time snapshot (events only last ~a week)

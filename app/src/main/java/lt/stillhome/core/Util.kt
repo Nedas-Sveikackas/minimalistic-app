@@ -38,7 +38,8 @@ object Gray {
         } catch (e: SecurityException) { Log.w("Gray", "no WRITE_SECURE_SETTINGS", e) }
     }
 
-    fun enabledFor(pkg: String) = Store.str("gray.$pkg", "1") != "0"
+    /** Auto grayscale removed (owner, 2026-11-07): never turns gray; set(false) still restores an old grey screen. */
+    @Suppress("UNUSED_PARAMETER") fun enabledFor(pkg: String) = false
 }
 
 /** Text similarity for "reason too similar to a recent one" (normalised Levenshtein). */

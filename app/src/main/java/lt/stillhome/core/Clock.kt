@@ -21,15 +21,23 @@ object Clock {
         val wall = System.currentTimeMillis()
         val el = SystemClock.elapsedRealtime()
         if (baseWall == 0L) {
-            // First call in this process: never go below the last time saved before a kill/reboot.
-            baseWall = maxOf(wall, Store.long("clock.lastSeen", 0L)); baseElapsed = el
+            // First call in this process. Same boot (saved uptime not ahead of now): carry on from the saved
+            // point, so killing the app doesn't accept a changed clock. After a reboot: never below the saved time.
+            val seen = Store.long("clock.lastSeen", 0L); val seenEl = Store.long("clock.lastEl", -1L)
+            if (seen > 0 && seenEl in 0..el) { baseWall = seen; baseElapsed = seenEl }
+            else { baseWall = maxOf(wall, seen); baseElapsed = el }
         }
         val expected = baseWall + (el - baseElapsed)
-        val t = if (wall < expected - 60_000) expected else wall   // >1 min backwards = tampering
+        // >1 min backwards = tampering. >1 min forward with automatic time off = tampering too (skipping a cooldown).
+        val t = if (wall < expected - 60_000 || (wall > expected + 60_000 && !autoTime())) expected else wall
         baseWall = t; baseElapsed = el
-        if (t - lastPersist > 60_000) { lastPersist = t; Store.set("clock.lastSeen", t.toString()) }
+        if (t - lastPersist > 60_000) { lastPersist = t; Store.setAll(mapOf("clock.lastSeen" to "$t", "clock.lastEl" to "$el")) }
         return t
     }
+
+    private fun autoTime() = try {
+        android.provider.Settings.Global.getInt(lt.stillhome.App.app.contentResolver, android.provider.Settings.Global.AUTO_TIME, 1) == 1
+    } catch (_: Exception) { true }
 
     private val zone get() = ZoneId.systemDefault()
     fun dateTime(t: Long = now()): LocalDateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(t), zone)

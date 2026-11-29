@@ -4,14 +4,45 @@ import lt.stillhome.App
 import lt.stillhome.data.Store
 import java.time.LocalDate
 
-/** The daily essay: once per "essay day" (resets 04:00), at least [MIN_WORDS] real words before Home. */
+/** The daily essay: once per "essay day" (resets 04:00), at least [MIN_LETTERS] letters of real words before Home. */
 object Essay {
-    const val MIN_WORDS = 200
+    /** Owner, 2026-11-06: 200 letters (not words) is enough. */
+    const val MIN_LETTERS = 200
+    private const val WINDOW = 100   // words per stretch for the repeated-words check
+    fun letters(text: String) = text.count { it.isLetter() }
 
     /** Essay day = date of (now - 4 h), so writing at 01:00 still counts for the day before. */
     fun day(now: Long = Clock.now()): String = Clock.dateTime(now).minusHours(4).toLocalDate().toString()   // local time: DST-safe
     fun on() = Store.str("essay", "1") != "0"
-    fun due(): Boolean = on() && Store.bool("setupDone", false) && !Guard.paused() && App.db.dao().essayFor(day()) == null
+    @Volatile private var writtenDay: String? = null   // cache: the guard asks on every app switch
+    fun due(): Boolean {
+        if (!(on() && Store.bool("setupDone", false) && !Guard.paused())) return false
+        val d = day()
+        if (writtenDay == d) return false
+        if (App.db.dao().essayFor(d) != null) { writtenDay = d; return false }
+        return !passActive()
+    }
+
+    /** Emergency access (owner, 2026-11-06): once per essay day, 3 min of the phone as if the essay were written. */
+    const val PASS_MS = 3 * 60_000L
+    fun passActive(now: Long = Clock.now()) = Store.long("essayPassUntil", 0) > now
+    fun passLeft(now: Long = Clock.now()) = Store.str("essayPassDay", "") != day(now)
+    fun startPass(): Long? {
+        if (!passLeft()) return null
+        val until = Clock.now() + PASS_MS
+        Store.setAll(mapOf("essayPassDay" to day(), "essayPassUntil" to "$until"))
+        Guard.log("essay", "Emergency access 3 min")
+        return until
+    }
+
+    /** Apps on the essay screen next to Phone, usable before the essay is written. Never gated apps. */
+    const val MAPS = "com.google.android.apps.maps"
+    const val MESSENGER = "com.facebook.orca"
+    const val MAX_APPS = 3
+    fun allowed(ctx: android.content.Context, pkg: String) = !Cats.isGated(ctx, pkg) && Cats.of(pkg) != Cats.SOCIAL
+    fun apps(ctx: android.content.Context): List<String> =
+        (if (Store.get("essayApps") != null) Store.list("essayApps") else listOf(MAPS, MESSENGER))
+            .filter { allowed(ctx, it) && it !in Apps.hidden() && ctx.packageManager.getLaunchIntentForPackage(it) != null }.take(MAX_APPS)
 
     private val prompts = listOf(
         "What will you do today and why?",
@@ -60,10 +91,11 @@ object Essay {
     /** Null = accepted, else the reason it was rejected (shown to the user). */
     fun check(text: String): String? {
         val all = words(text)
-        if (all.size < MIN_WORDS) return "${MIN_WORDS - all.size} more words"
+        val n0 = letters(text)
+        if (n0 < MIN_LETTERS) return "${MIN_LETTERS - n0} more letters"
         val lower = all.map { it.lowercase() }
-        // Worst 200-word stretch, so 200 good words can't carry 300 copied ones.
-        val unique = (if (lower.size <= MIN_WORDS) listOf(lower) else lower.windowed(MIN_WORDS, 100) + listOf(lower.takeLast(MIN_WORDS)))
+        // Worst 100-word stretch, so good words can't carry copied ones.
+        val unique = (if (lower.size <= WINDOW) listOf(lower) else lower.windowed(WINDOW, 50) + listOf(lower.takeLast(WINDOW)))
             .minOf { w -> w.toSet().size.toDouble() / w.size }
         if (unique < 0.5) return "Too many repeated words: ${(unique * 100).toInt()}% are different, needs 50%."
         if (Regex("(\\p{L})\\1{5,}").containsMatchIn(text)) return "Long runs of the same character. Write real sentences."

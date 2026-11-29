@@ -105,4 +105,21 @@ object Notifs {
         val ai = ctx.packageManager.getApplicationInfo(pkg, 0)
         ai.flags and ApplicationInfo.FLAG_SYSTEM != 0 && ctx.packageManager.getLaunchIntentForPackage(pkg) == null
     } catch (_: Exception) { true }
+
+    /** "sent you a Snap" (Snapchat), "sent you a TikTok / video" (TikTok), "sent you a reel" (Instagram). Chats stay. */
+    private val shares = mapOf(
+        "com.snapchat.android" to Regex("""sent (you )?(a )?snaps?""", RegexOption.IGNORE_CASE),
+        "com.zhiliaoapp.musically" to Regex("""(sent|shared) (you )?(a )?(tiktok|video)""", RegexOption.IGNORE_CASE),
+        "com.ss.android.ugc.trill" to Regex("""(sent|shared) (you )?(a )?(tiktok|video)""", RegexOption.IGNORE_CASE),
+        "com.instagram.android" to Regex("""(sent|shared) (you )?(a )?reels?""", RegexOption.IGNORE_CASE),
+    )
+    fun isContentShare(pkg: String, e: android.os.Bundle): Boolean {
+        val re = shares[pkg] ?: return false
+        val parts = listOf(android.app.Notification.EXTRA_TITLE, android.app.Notification.EXTRA_TEXT,
+            android.app.Notification.EXTRA_BIG_TEXT).map { e.getCharSequence(it)?.toString() ?: "" }
+        val last = e.getParcelableArray(android.app.Notification.EXTRA_MESSAGES, android.os.Bundle::class.java)
+            ?.lastOrNull()?.getCharSequence("text")?.toString()
+        // a chat thread: judge only the newest message, so older snaps in it don't hide a new text
+        return if (last != null) re.containsMatchIn(last) else parts.any { re.containsMatchIn(it) }
+    }
 }
