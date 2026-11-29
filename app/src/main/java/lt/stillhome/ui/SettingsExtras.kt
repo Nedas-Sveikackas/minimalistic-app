@@ -78,7 +78,7 @@ internal fun EssayToggle(onMessage: (String) -> Unit = {}) {
     val pend by remember { App.db.dao().pendingFlow() }.collectAsState(initial = emptyList())   // re-reads pendingMark
     val on = remember(pend, map) { Rules.shown("essay") } != "0"
     val mark = remember(pend, map) { pendingMark("essay") }
-    ToggleRow("Daily essay", sub = mark.ifEmpty { "200 letters, once a day" }, on = on, onToggle = {
+    ToggleRow("Daily Essay", sub = mark, on = on, onToggle = {
         if (Rules.undo("essay")) onMessage("Change cancelled")
         else if (on) onMessage(if (Rules.change("essay", "0", "Daily essay → off")) "Daily essay off"
             else "Waiting 1 h, then you'll be asked to confirm")

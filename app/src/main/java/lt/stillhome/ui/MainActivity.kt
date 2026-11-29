@@ -163,6 +163,8 @@ class MainActivity : BlackActivity() {
 
 /** Start our own screens in their own task: keeps the Home task = only the home screen. */
 fun newTask(i: Intent): Intent = i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+/** Settings always opens fresh from home: no old search text, no old page. */
+fun freshTask(i: Intent): Intent = i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
 
 /** Open an app from the launcher: gated apps go straight to the Gate (no flash of the app). */
 fun android.content.Context.openApp(pkg: String) {
@@ -247,11 +249,11 @@ private fun Home(s: HomeStatus, x: HomeExtras, onSwipeUp: () -> Unit) {
                 var total = 0f
                 detectVerticalDragGestures(onDragStart = { total = 0f }, onDragEnd = { if (total < -120) onSwipeUp() }) { _, dy -> total += dy }
             }
-            .pointerInput(Unit) { detectTapGestures(onLongPress = { ctx.startActivity(newTask(Intent(ctx, SettingsActivity::class.java))) }) },
+            .pointerInput(Unit) { detectTapGestures(onLongPress = { ctx.startActivity(freshTask(Intent(ctx, SettingsActivity::class.java))) }) },
     ) {
         // Clean card layout: date header, screen time, today's calendar, pinned apps, search pill at the bottom.
         fun open(cls: Class<*>, page: String? = null) =
-            ctx.startActivity(newTask(Intent(ctx, cls).apply { page?.let { putExtra("page", it) } }))
+            ctx.startActivity((if (cls == SettingsActivity::class.java) ::freshTask else ::newTask)(Intent(ctx, cls).apply { page?.let { putExtra("page", it) } }))
         androidx.compose.runtime.CompositionLocalProvider(LocalHomeLongPress provides { open(SettingsActivity::class.java) }) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Store card button (top right): reacts the moment a store geofence fires, not on the 30 s refresh.
@@ -355,7 +357,7 @@ private fun Drawer(open: Boolean, onClose: () -> Unit) {
                         }
                     }
                 }
-                T("Settings", 18.sp, White, Modifier.align(Alignment.CenterEnd).clickable { ctx.startActivity(newTask(Intent(ctx, SettingsActivity::class.java))) })
+                T("Settings", 18.sp, White, Modifier.align(Alignment.CenterEnd).clickable { ctx.startActivity(freshTask(Intent(ctx, SettingsActivity::class.java))) })
             }
             // Full-width pill search bar at the top, always there.
             BasicTextField(query, { query = it }, singleLine = true, textStyle = TextStyle(White, 18.sp), cursorBrush = SolidColor(White),

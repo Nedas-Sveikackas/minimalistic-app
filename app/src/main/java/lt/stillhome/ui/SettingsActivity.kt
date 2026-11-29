@@ -148,22 +148,22 @@ class SettingsActivity : BlackActivity() {
                             hEdit = "new"; keep("hours.start", 22 * 60).value = 22 * 60; keep("hours.end", 7 * 60).value = 7 * 60
                             keep("hours.days", (1..7).toSet()).value = (1..7).toSet() }
                         Box(Modifier.fillMaxWidth().background(Black).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp)) {
-                            SearchPill("emergency apps") { go("hours.apps") } }
+                            SearchPill("Always Allowed") { go("hours.apps") } }
                     }
                 }
                 "hours.apps" -> HoursAppsPage()
-                "essays" -> Sub("Essay history") { EssayHistory() }
+                "essays" -> Sub("Essay History") { EssayHistory() }
                 "weekly" -> WeeklyPage()
-                "weeks" -> Sub("Past weeks") { WeekHistory() }
-                "hidden" -> Sub("Hidden apps") { HiddenAppsPage() }
+                "weeks" -> Sub("Past Weeks") { WeekHistory() }
+                "hidden" -> Sub("Hidden Apps") { HiddenAppsPage() }
                 "labels" -> LabelsPage()
                 "modes" -> ModesPage()
                 "domains" -> DomainsPage()
                 "notifs" -> NotifAppsPage()
                 "digest" -> DigestPage()
-                "home" -> PickApps("Home apps", "Shown on home. Gated apps can't be pinned.", "homeApps", 6)
-                "quick" -> PickApps("Lock-screen apps", "Shown on the lock screen. Gated apps can't be pinned.", "quickApps", 3)
-                "essayApps" -> PickApps("Essay screen apps", "Usable before the daily essay, next to Phone. No social media or other gated apps.",
+                "home" -> PickApps("Home Screen Apps", "Limited apps can't be pinned.", "homeApps", 6)
+                "quick" -> PickApps("Lock Screen Apps", "Limited apps can't be pinned.", "quickApps", 3)
+                "essayApps" -> PickApps("Allowed During Essay", "Phone is always allowed.",
                     "essayApps", lt.stillhome.core.Essay.MAX_APPS, seed = lt.stillhome.core.Essay.apps(this@SettingsActivity)) { lt.stillhome.core.Essay.allowed(this@SettingsActivity, it) }
                 "cards" -> CardsPage()
                 "lockdown" -> LockdownPage()
@@ -238,53 +238,53 @@ class SettingsActivity : BlackActivity() {
 
         val groups = listOf(
             "Blocker" to listOf(
-                Nav(R.drawable.si_power_settings_new, if (paused) "App blocker is off, turn it on" else "Turn app blocker off",
+                Nav(R.drawable.si_power_settings_new, "App Blocker",
                     if (paused) "Off" else "On", warn = paused) { startActivity(android.content.Intent(ctx, SwitchActivity::class.java)) },
                 Nav(R.drawable.si_shield, "Lockdown", lockdownState()) { go("lockdown") },
                 Nav(R.drawable.si_admin_panel_settings, "Permissions", "$permDone of $permAll done") { go("permissions") },
             ),
             "Limits" to listOf(
-                Nav(R.drawable.si_schedule, "Limit rules", when { sess.isEmpty() -> ""; sess.min() == sess.max() -> "${sess.min()}m sessions"
-                    else -> "${sess.min()}-${sess.max()}m sessions" }, find = "gate gates longest session countdown shortest reason") { go("gates") },
-                Nav(R.drawable.si_lock, "Blocked hours", lt.stillhome.core.BlockHours.windows().size.let { if (it == 0) "None" else n(it, "period") },
-                    find = "block phone time periods essential apps night") { go("hours") },
-                Nav(R.drawable.si_block, "App groups", if (groupsOn > 0) "$groupsOn on" else "None on") { go("groups") },
-                Nav(R.drawable.si_timer, "Social media timer", if (lt.stillhome.core.SocialTimer.on()) "On" else "Off",
-                    find = "ask minutes social apps instagram snapchat tiktok") { go("socialtimer") },
-                Nav(R.drawable.si_timer, "Focus mode", if (Guard.focusActive()) "Until ${fmtHm(Clock.minuteOfDay(Guard.focusUntil()))}" else "Off") { go("focus") },
+                Nav(R.drawable.si_schedule, "App Limits", when { sess.isEmpty() -> ""; sess.min() == sess.max() -> "${sess.min()}m sessions"
+                    else -> "${sess.min()}-${sess.max()}m sessions" }, find = "limit rules gate gates longest session countdown shortest reason") { go("gates") },
+                Nav(R.drawable.si_lock, "Downtime", lt.stillhome.core.BlockHours.windows().size.let { if (it == 0) "None" else n(it, "period") },
+                    find = "blocked hours block phone time periods essential emergency apps night") { go("hours") },
+                Nav(R.drawable.si_block, "App Groups", if (groupsOn > 0) "$groupsOn on" else "None on") { go("groups") },
+                Nav(R.drawable.si_timer, "Session Limits", if (lt.stillhome.core.SocialTimer.on()) "On" else "Off",
+                    find = "social media timer ask minutes social apps instagram snapchat tiktok") { go("socialtimer") },
+                Nav(R.drawable.si_timer, "Focus", if (Guard.focusActive()) "Until ${fmtHm(Clock.minuteOfDay(Guard.focusUntil()))}" else "Off", find = "focus mode") { go("focus") },
             ),
             "Apps" to listOf(
-                Nav(R.drawable.si_label, "Apps & labels", find = "category of each app") { go("labels") },
-                Nav(R.drawable.si_speaker_notes_off, "Reels-only mode",
-                    "${withDet.count { Detectors.chatsFree(it) }} of ${withDet.size} apps", find = "chats free") { go("modes") },
-                Nav(R.drawable.si_language, "Chrome sites", n(sites, "site")) { go("domains") },
+                Nav(R.drawable.si_label, "App Categories", find = "apps labels category of each app") { go("labels") },
+                Nav(R.drawable.si_speaker_notes_off, "Reels-Only Mode",
+                    "${withDet.count { Detectors.chatsFree(it) }} of ${withDet.size} apps", find = "reels only chats free") { go("modes") },
+                Nav(R.drawable.si_language, "Website Limits", n(sites, "site"), find = "chrome sites") { go("domains") },
             ),
-            "Screen time" to listOf(
-                Nav(R.drawable.si_bar_chart, "Screen time",
+            "Screen Time" to listOf(
+                Nav(R.drawable.si_bar_chart, "Screen Time",
                     (today?.let { "${fmtDur(it)} of " } ?: "Goal ") + fmtDur(Store.int("targetMin", 120) * 60_000L),
                     find = "daily goal per app usage last 14 days") { go("goal") },
-                Nav(R.drawable.si_schedule, "Weekly review", "${dayNames[Weekly.day().value - 1]} ${fmtHm(Weekly.time())}",
+                Nav(R.drawable.si_schedule, "Weekly Review", "${dayNames[Weekly.day().value - 1]} ${fmtHm(Weekly.time())}",
                     find = "goals rate week reminder day time") { go("weekly") },
-                Nav(R.drawable.si_pending_actions, "Past weeks", n(weeks.size, "week")) { go("weeks") },
+                Nav(R.drawable.si_pending_actions, "Past Weeks", n(weeks.size, "week")) { go("weeks") },
             ),
-            "Daily essay" to listOf(
-                Nav(0, "Daily essay", find = "200 letters before home", content = { Box(Modifier.padding(horizontal = 16.dp)) { EssayToggle { toast(it); bump++ } } }) {},
-                Nav(R.drawable.si_pending_actions, "Essay history", n(essays.size, "essay")) { go("essays") },
-                Nav(R.drawable.si_lock, "Essay screen apps", lt.stillhome.core.Essay.apps(ctx).joinToString(", ") { lt.stillhome.core.Apps.label(ctx, it) }.ifEmpty { "Phone only" }) { go("essayApps") },
+            "Daily Essay" to listOf(
+                Nav(0, "Daily Essay", find = "200 letters before home", content = { Box(Modifier.padding(horizontal = 16.dp)) { EssayToggle { toast(it); bump++ } } }) {},
+                Nav(R.drawable.si_pending_actions, "Essay History", n(essays.size, "essay")) { go("essays") },
+                Nav(R.drawable.si_lock, "Allowed During Essay", lt.stillhome.core.Essay.apps(ctx).joinToString(", ") { lt.stillhome.core.Apps.label(ctx, it) }.ifEmpty { "Phone only" }) { go("essayApps") },
             ),
             "Notifications" to listOf(
                 Nav(R.drawable.si_notifications, "Notifications", "${ring.size} ring", find = ring.joinToString(" ")) { go("notifs") },
-                Nav(R.drawable.si_inbox, "Digest times", digest.joinToString(", ") { fmtHm(it) }) { go("digest") },
+                Nav(R.drawable.si_inbox, "Scheduled Summary", digest.joinToString(", ") { fmtHm(it) }) { go("digest") },
             ),
-            "Home screen" to listOf(
-                Nav(R.drawable.si_home, "Home apps", "${Store.list("homeApps").count { it !in hiddenSet }} pinned") { go("home") },
-                Nav(R.drawable.si_lock, "Lock-screen apps", "${Store.list("quickApps").count { it !in hiddenSet }} pinned") { go("quick") },
-                Nav(R.drawable.si_label, "Hidden apps", "${hiddenSet.size}") { go("hidden") },
+            "Home Screen" to listOf(
+                Nav(R.drawable.si_home, "Home Screen Apps", "${Store.list("homeApps").count { it !in hiddenSet }} pinned") { go("home") },
+                Nav(R.drawable.si_lock, "Lock Screen Apps", "${Store.list("quickApps").count { it !in hiddenSet }} pinned") { go("quick") },
+                Nav(R.drawable.si_label, "Hidden Apps", "${hiddenSet.size}") { go("hidden") },
                 Nav(R.drawable.si_credit_card, "Cards", n(cards.size, "card")) { go("cards") },
             ),
             "About" to listOf(
                 Nav(R.drawable.si_error_outline, "Version", version, chevron = false) {},
-                Nav(R.drawable.si_quiz, "Retake quiz", find = "set your limits again") {
+                Nav(R.drawable.si_quiz, "Redo Setup", find = "retake quiz set your limits again") {
                     startActivity(android.content.Intent(ctx, OnboardingActivity::class.java).putExtra("page", "quiz")) },
             ),
         )
@@ -310,7 +310,7 @@ class SettingsActivity : BlackActivity() {
     // ------------------------------------------------------------------ screen time
 
     /** Today, the daily goal and the last 14 days (old routes "time" and "stats" land here). */
-    @Composable private fun GoalPage() = Sub("Screen time") {
+    @Composable private fun GoalPage() = Sub("Screen Time") {
         val ctx = this@SettingsActivity
         val goalMin = Store.int("targetMin", 120)
         val use = androidx.compose.runtime.produceState<lt.stillhome.core.DayUse?>(null) {
@@ -349,19 +349,21 @@ class SettingsActivity : BlackActivity() {
         }
     }
 
-    @Composable private fun SocialTimerPage() = Sub("Social media timer") {
+    @Composable private fun SocialTimerPage() = Sub("Session Limits") {
         var on by remember { mutableStateOf(lt.stillhome.core.SocialTimer.on()) }
-        T("Opening Instagram, Snapchat, TikTok or any app labelled Social first asks how many minutes you want. " +
-            "When they run out, the app closes and asks again next time. Works even with the app blocker off.", 14.sp, Dim)
-        Spacer(Modifier.height(12.dp))
         SetGroup {
-            ToggleRow("Ask how long", on = on, onToggle = {
-                on = !on; lt.stillhome.core.SocialTimer.setOn(on); GuardA11yService.instance?.recheck()
-            })
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                ToggleRow("Session Limits", on = on, onToggle = {
+                    on = !on; lt.stillhome.core.SocialTimer.setOn(on); GuardA11yService.instance?.recheck()
+                })
+            }
         }
+        // footer under the group, like iOS settings
+        T("Choose how long before a social app opens. It closes when time is up.", 13.sp, Dim,
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
     }
 
-    @Composable private fun FocusPage() = Sub("Focus mode") {
+    @Composable private fun FocusPage() = Sub("Focus") {
         val ctx = this@SettingsActivity
         var now by remember { mutableLongStateOf(Clock.now()) }
         LaunchedEffect(Unit) { while (true) { delay(1000); now = Clock.now() } }
@@ -375,7 +377,7 @@ class SettingsActivity : BlackActivity() {
                 }
             } else {
                 Inner {
-                    T("Locks blocked apps. Calls and alarms still ring.", 13.sp, Dim)
+                    T("Calls and alarms still ring.", 13.sp, Dim)
                     TimeSlider((1..36).map { it * 5 }, focusMin, onChange = { focusMin = it })   // 5 min to 3 h
                 }
                 SetDivider0()
@@ -399,8 +401,7 @@ class SettingsActivity : BlackActivity() {
     // ------------------------------------------------------------------ gates
 
     /** Longest session per category, countdown, shortest reason (old route "limits"). */
-    @Composable private fun GatesPage() = Sub("Limit rules") {
-        T("What a gated app asks before it opens.", 13.sp, Dim)
+    @Composable private fun GatesPage() = Sub("App Limits") {
         Label("Longest session")
         SetGroup {
             Inner {
@@ -428,7 +429,7 @@ class SettingsActivity : BlackActivity() {
     }
 
     /** All app groups: always blocked / at set times, with a New button. */
-    @Composable private fun GroupsPage() = Sub("App groups") {
+    @Composable private fun GroupsPage() = Sub("App Groups") {
         val ctx = this@SettingsActivity
         val groups = Groups.all()
         Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -461,7 +462,7 @@ class SettingsActivity : BlackActivity() {
     // ------------------------------------------------------------------ app groups
 
     /** Blocked hours: periods when only the picked essential apps open. Changes are instant. */
-    @Composable private fun HoursPage() = Sub("Blocked hours") {
+    @Composable private fun HoursPage() = Sub("Downtime") {
         val ctx = this@SettingsActivity
         val bh = lt.stillhome.core.BlockHours
         // null = list, "new" = adding, else the encoded period being edited
@@ -527,12 +528,12 @@ class SettingsActivity : BlackActivity() {
         Spacer(Modifier.height(170.dp))   // room so the + and the bottom bar never cover the last card
     }
 
-    @Composable private fun HoursAppsPage() = Sub("Emergency apps") {
+    @Composable private fun HoursAppsPage() = Sub("Always Allowed") {
         val ctx = this@SettingsActivity
         val bh = lt.stillhome.core.BlockHours
         var q by keep("hours.q", "")
         val allow = bh.allowed()
-        T("These still open during blocked hours.", 13.sp, Dim)
+        T("These open during Downtime.", 13.sp, Dim)
         SearchField(q, { q = it }, "Search apps")
         val apps = remember { Apps.all(ctx) }
         SetGroup {
@@ -635,7 +636,7 @@ class SettingsActivity : BlackActivity() {
 
     // ------------------------------------------------------------------ apps
 
-    @Composable private fun LabelsPage() = Sub("Apps & labels") {
+    @Composable private fun LabelsPage() = Sub("App Categories") {
         T("Pick a category for each app.", 13.sp, Dim)
         var open by keep<String?>("labels.open", null)
         var newLabel by keep("labels.newLabel", "")
@@ -660,9 +661,9 @@ class SettingsActivity : BlackActivity() {
         }
     }
 
-    @Composable private fun ModesPage() = Sub("Reels-only mode") {
+    @Composable private fun ModesPage() = Sub("Reels-Only Mode") {
         val ctx = this@SettingsActivity
-        T("On: the app is free, only its reels / videos ask why. YouTube Shorts stay blocked.", 13.sp, Dim)
+        T("Chats stay open. Reels need a reason.", 13.sp, Dim)
         val withDet = Detectors.reelsApps.filter { packageManager.getLaunchIntentForPackage(it) != null }
         if (withDet.isNotEmpty()) {
                         SetGroup {
@@ -680,8 +681,8 @@ class SettingsActivity : BlackActivity() {
         }
     }
 
-    @Composable private fun DomainsPage() = Sub("Chrome sites") {
-        T("Gates these sites in Chrome. Shorts is always blocked.", 13.sp, Dim)
+    @Composable private fun DomainsPage() = Sub("Website Limits") {
+        T("Limits these sites in Chrome.", 13.sp, Dim)
         var open by keep<String?>("domains.open", null)
         Label("Sites")
         SetGroup {
@@ -817,7 +818,7 @@ class SettingsActivity : BlackActivity() {
         }
     }
 
-    @Composable private fun DigestPage() = Sub("Digest times") {
+    @Composable private fun DigestPage() = Sub("Scheduled Summary") {
         T("When held notifications show up.", 13.sp, Dim)
         val times = Store.list("digestTimes").ifEmpty { listOf("1200") }.mapNotNull { it.toIntOrNull() }.sorted()
         Label("Times")
@@ -832,7 +833,7 @@ class SettingsActivity : BlackActivity() {
     }
 
     /** When the weekly review opens, how goals get ticked, and this week's goals. Home card look. */
-    @Composable private fun WeeklyPage() = Sub("Weekly review") {
+    @Composable private fun WeeklyPage() = Sub("Weekly Review") {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HCard {
                 CardLabel("Day")
@@ -989,7 +990,7 @@ class SettingsActivity : BlackActivity() {
     }
 
     @Composable private fun LockdownPage() = Sub("Lockdown") {
-        T("Blocks the settings that could turn this app off.", 13.sp, Dim)
+        T("Stops the app from being turned off.", 13.sp, Dim)
         val on = (Rules.shown("lockdown") ?: "1") != "0"
         SetGroup {
             Box(Modifier.padding(horizontal = 16.dp)) {
@@ -999,7 +1000,7 @@ class SettingsActivity : BlackActivity() {
             if (!Guard.lockdownArmed() && on) Inner { MainBtn("Arm now", primary = false) {
                 Store.set("lockdownAt", Clock.now().toString()); Guard.log("lockdown", "Armed by hand") } }
         }
-        T("Turning it off waits 1 h. Locked out? See RECOVERY.md.", 13.sp, Dim)
+        T("Turning it off takes 1 hour.", 13.sp, Dim)
     }
 }
 
@@ -1085,7 +1086,7 @@ private fun NavRow(@androidx.annotation.DrawableRes icon: Int, label: String, ba
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open == true) -90f else 90f, label = "chev")
     // A short value sits on the right before the chevron (phone-settings style); a long one goes under the label.
     val right = sub.isNotEmpty() && sub.length <= 24 && !sub.contains('\n')
-    Row(Modifier.fillMaxWidth().heightIn(min = if (tall) 64.dp else 54.dp).padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
+    Row(Modifier.fillMaxWidth().heightIn(min = if (tall) 52.dp else 48.dp).padding(horizontal = 6.dp).clip(RoundedCornerShape(12.dp))
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .semantics { if (open != null) stateDescription = if (open) "Expanded" else "Collapsed" }.padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
