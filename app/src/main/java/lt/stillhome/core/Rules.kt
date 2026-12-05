@@ -77,8 +77,9 @@ object Blocked {
         if (!bits[mow]) return null
         var m = mow; var n = 0
         while (bits[m % (7 * 1440)] && n < 7 * 1440) { m++; n++ }
-        val secIntoMinute = (now / 1000) % 60
-        return now + n * 60_000L - secIntoMinute * 1000
+        // end = first free local minute, mapped back through the zone (DST safe)
+        return Clock.dateTime(now).withSecond(0).withNano(0).plusMinutes(n.toLong())
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
     }
 }
 
@@ -121,6 +122,7 @@ object Rules {
             }
             key.startsWith("domain.") -> old != null && old in Cats.gated && (new == null || new !in Cats.gated)
             key == "lockdown" -> new == "0" && old != "0"
+            key == BlockHours.KEY || key == BlockHours.OFF -> BlockHours.looser(key, new)
             key == "focusShortcut" -> false
             else -> false   // notification / digest / home-app settings: always instant
         }
@@ -157,18 +159,22 @@ object Rules {
         if (old == v) return true
         val now = Clock.now()
         if (!(setupDone() && isLoosening(key, old, v))) {
-            Store.set(key, v)
+            Store.set(key, v); clearLabelMark(key)
             dao.insertChange(ChangeRow(time = now, description = description, loosening = false, status = "applied", key = key, value = v))
             return true
         }
         // One pending change at a time: a new loosening request cancels every other one and restarts the hour.
         pend.filter { it.key != key }.forEach { Pending.drop(App.app, it.id) }
+        val wait = delayFor(key)
         val id = dao.insertChange(ChangeRow(time = now, description = description, loosening = true, status = "pending",
-            key = key, value = v, applyAt = now + DELAY))
-        Pending.stamp(App.app, id)
-        Pending.schedule(App.app, id, now + DELAY)
+            key = key, value = v, applyAt = now + wait))
+        Pending.stamp(App.app, id, wait)
+        Pending.schedule(App.app, id, now + wait)
         return false
     }
+
+    /** Downtime edits wait 15 min, everything else the hour. */
+    fun delayFor(key: String) = if (key == BlockHours.KEY || key == BlockHours.OFF) BlockHours.WAIT else DELAY
 
     /** Would [change] leave this as the pending change (instead of applying it now)? Same value = no. */
     fun wouldWait(key: String, value: String?): Boolean {
@@ -201,8 +207,14 @@ object Rules {
         // durable: from a receiver the process may die right away, so the value must be on disk before "applied".
         clamp(c.key, c.value).let { if (durable) Store.setDurable(c.key, it) else Store.set(c.key, it) }
         dao.setChangeStatus(c.id, "applied")
+        clearLabelMark(c.key)
         Pending.clear(App.app, c.id)
         return true
+    }
+
+    /** A label change left the queue (applied / dropped): its "label.pending.<pkg>" marker goes too. */
+    fun clearLabelMark(key: String) {
+        if (key.startsWith("label.") && !key.startsWith("label.pending.")) Store.set("label.pending.${key.removePrefix("label.")}", null)
     }
 
     /** The one waiting change (null = none). */

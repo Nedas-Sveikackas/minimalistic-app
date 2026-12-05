@@ -230,7 +230,7 @@ class SettingsActivity : BlackActivity() {
                 try { lt.stillhome.core.ScreenTime.compute(ctx, Clock.date())?.total } catch (_: Exception) { null } }
         }.value
         val ring = Store.list("whitelistCats").ifEmpty { listOf(Cats.CHAT, Cats.FINANCE, Cats.SCHOOL) }
-        val digest = Store.list("digestTimes").ifEmpty { listOf("1200") }.mapNotNull { it.toIntOrNull() }.sorted()
+        val digest = lt.stillhome.service.GuardService.digestAt()
         val (permDone, permAll) = remember { permsDone(ctx) }
         val version = remember { try { packageManager.getPackageInfo(packageName, 0).versionName ?: "?" } catch (_: Exception) { "?" } }
         fun n(k: Int, one: String) = if (k == 1) "1 $one" else "$k ${one}s"
@@ -304,6 +304,7 @@ class SettingsActivity : BlackActivity() {
     private fun lockdownState(): String {
         val at = Store.long("lockdownAt", 0)
         return when { Guard.lockdownArmed() -> "Armed"; Store.str("lockdown", "1") == "0" -> "Off"
+            at > 0 && at <= Clock.now() -> "Armed when the blocker is on"   // was showing an old date as "Arms ..."
             at > 0 -> "Arms ${Clock.day(at)} ${fmtHm(Clock.minuteOfDay(at))}"; else -> "Not scheduled" }
     }
 
@@ -486,10 +487,14 @@ class SettingsActivity : BlackActivity() {
                 T(when { days.isEmpty() -> "Pick at least one day"; start == end -> "Start and end can't be the same"
                     else -> w.label() + if (end < start) " (ends next day)" else "" }, 14.sp, if (days.isEmpty() || start == end) Red else Dim)
                 MainBtn("Done", enabled = days.isNotEmpty() && start != end) {
-                    if (old == null) bh.add(w) else bh.replace(old, w)
+                    // shortening the block running now waits 15 min (pending change), else instant
+                    val nv = old?.let { o -> bh.enc(ws.map { if (it == o) w else it }.distinct()) }
+                    if (old == null) bh.add(w) else if (bh.looser(bh.KEY, nv)) rule(bh.KEY, nv, "Downtime ${old.label()} to ${w.label()}") else bh.replace(old, w)
                     GuardA11yService.instance?.recheck(); edit = null; bump++ }
                 if (old != null) MainBtn("Delete", primary = false, danger = true) {
-                    bh.remove(old); GuardA11yService.instance?.recheck(); edit = null; bump++ }
+                    val nv = bh.enc(ws - old)
+                    if (bh.looser(bh.KEY, nv)) rule(bh.KEY, nv, "Delete Downtime ${old.label()}") else bh.remove(old)
+                    GuardA11yService.instance?.recheck(); edit = null; bump++ }
                 MainBtn("Cancel", primary = false) { edit = null }
             } }
             return@Sub
@@ -522,7 +527,10 @@ class SettingsActivity : BlackActivity() {
                     T("until ${fmtHm(w.end)} · $d", 15.sp, if (on) Dim else Color(0xFF4A4A4A))
                 }
                 Spacer(Modifier.width(12.dp))
-                Toggle(on) { bh.setOn(w, !on); GuardA11yService.instance?.recheck(); bump++ }
+                Toggle(on) {
+                    val off = (Store.list(bh.OFF) - w.encode() + w.encode()).joinToString("\n")
+                    if (on && bh.looser(bh.OFF, off)) rule(bh.OFF, off, "Downtime ${w.label()} off") else bh.setOn(w, !on)
+                    GuardA11yService.instance?.recheck(); bump++ }
             }
         } } }
         Spacer(Modifier.height(170.dp))   // room so the + and the bottom bar never cover the last card
@@ -703,7 +711,8 @@ class SettingsActivity : BlackActivity() {
         SetGroup { Inner {
             Field(host, { host = it.lowercase().trim() }, "example.com", singleLine = true)
             Chips(listOf(Cats.SOCIAL, Cats.VIDEO, Cats.SHOPS, Cats.GAMES), setOf(cat)) { cat = it }
-            MainBtn("Add site", enabled = host.contains('.')) { rule("domain.${host.removePrefix("www.")}", cat, "Add site $host → $cat"); host = "" }
+            val h = Detectors.host(host)
+            MainBtn("Add site", enabled = h.contains('.')) { rule("domain.$h", cat, "Add site $h → $cat"); host = "" }
         } }
     }
 
@@ -820,7 +829,7 @@ class SettingsActivity : BlackActivity() {
 
     @Composable private fun DigestPage() = Sub("Scheduled Summary") {
         T("When held notifications show up.", 13.sp, Dim)
-        val times = Store.list("digestTimes").ifEmpty { listOf("1200") }.mapNotNull { it.toIntOrNull() }.sorted()
+        val times = lt.stillhome.service.GuardService.digestAt()
         Label("Times")
         SetGroup { times.forEachIndexed { i, t -> if (i > 0) SetDivider0()
             ValueRow(fmtHm(t), "Remove") { Store.setList("digestTimes", (times - t).map { "$it" }) } } }

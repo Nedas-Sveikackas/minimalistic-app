@@ -22,19 +22,24 @@ import lt.stillhome.detect.Detectors
  * channel, keeping the original tap intent and inline-reply actions.
  */
 class NotifService : NotificationListenerService() {
-    private val lastText = HashMap<String, Int>()   // de-duplicate re-posts per original key
+    private val lastText = HashMap<String, Int>()   // de-duplicate re-posts per original key (when + text)
 
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
         val pkg = sbn.packageName
         // never show "sent you a Snap / TikTok / reel" (always, even with the guard off)
         if (Notifs.isContentShare(pkg, sbn.notification.extras)) { cancelNotification(sbn.key); return }
-        if (pkg == packageName || Guard.paused()) return   // guard off: leave every notification alone
+        if (pkg == packageName) return
         val n = sbn.notification
         if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if (Notifs.isSystem(this, pkg)) return
-
         val r = Ranking(); rankingMap.getRanking(sbn.key, r)
         val channel = r.channel
+        // guard off: no filtering, but channels we muted still need their sound back
+        if (Guard.paused()) {
+            if (!Notifs.isSystem(this, pkg) && muted(channel)) content(n.extras).let { (t, x, self) -> repost(sbn, Apps.label(this, pkg), t, x, self) }
+            return
+        }
+        if (Notifs.isSystem(this, pkg)) return
+
         val chId = channel?.id ?: n.channelId ?: "default"
         val app = Apps.label(this, pkg)
         val dao = App.db.dao()
@@ -58,8 +63,7 @@ class NotifService : NotificationListenerService() {
             }
             PING -> {
                 // Channel muted by us during onboarding (or by the user): re-post with sound.
-                val muted = (channel?.importance ?: NotificationManager.IMPORTANCE_DEFAULT) < NotificationManager.IMPORTANCE_DEFAULT
-                if (muted) repost(sbn, app, title, text, silent = fromSelf)
+                if (muted(channel)) repost(sbn, app, title, text, silent = fromSelf)
             }
         }
     }
@@ -79,11 +83,25 @@ class NotifService : NotificationListenerService() {
         return Triple(title, text, false)
     }
 
+    private fun muted(ch: android.app.NotificationChannel?) =
+        (ch?.importance ?: NotificationManager.IMPORTANCE_DEFAULT) < NotificationManager.IMPORTANCE_DEFAULT
+
+    /** Our repost would be shown: notifications on, permission granted, ping channel not off. */
+    private fun canRepost(): Boolean {
+        val nm = getSystemService(NotificationManager::class.java)
+        return lt.stillhome.service.Pending.canNotify(this) &&
+            (nm.getNotificationChannel(App.CH_PING)?.importance ?: NotificationManager.IMPORTANCE_DEFAULT) != NotificationManager.IMPORTANCE_NONE
+    }
+
     private fun repost(sbn: StatusBarNotification, app: String, title: String, text: String, silent: Boolean) {
-        val h = (title + text).hashCode()
-        if (lastText[sbn.key] == h) return
-        lastText[sbn.key] = h
+        if (!canRepost()) return   // can't show ours: leave the original alone
         val o = sbn.notification
+        val msgs = o.extras.getParcelableArray(Notification.EXTRA_MESSAGES, Bundle::class.java)
+        val stamp = msgs?.lastOrNull()?.getLong("time") ?: o.`when`
+        val h = "$stamp|$title|$text".hashCode()
+        if (lastText[sbn.key] == h) return
+        if (lastText.size > 200) lastText.clear()
+        lastText[sbn.key] = h
         val b = Notification.Builder(this, App.CH_PING)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(if (title.isNotEmpty()) "$app · $title" else app)

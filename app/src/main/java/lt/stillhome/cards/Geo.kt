@@ -41,6 +41,7 @@ object Geo {
     private const val VISIT_MS = 2 * 3600_000L
     private var assetStores: List<StoreLoc>? = null
     private var pollAt = 0L
+    @Volatile private var needFix = false   // fences registered without a location
 
     fun stores(ctx: Context): List<StoreLoc> {
         val base = assetStores ?: run {
@@ -72,10 +73,13 @@ object Geo {
                 val client = LocationServices.getGeofencingClient(c)
                 client.removeGeofences(pendingIntent(c))
                 if (brands.isEmpty()) return@Thread
-                LocationServices.getFusedLocationProviderClient(c)
-                    .getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-                    .addOnSuccessListener { loc -> register(c, brands, loc) }
-                    .addOnFailureListener { register(c, brands, null) }
+                val fused = LocationServices.getFusedLocationProviderClient(c)
+                // no fix: fall back to the last known one, else retry on the next poll that has a fix
+                fun withLast() { fused.lastLocation.addOnSuccessListener { l -> needFix = l == null; register(c, brands, l) }
+                    .addOnFailureListener { needFix = true; register(c, brands, null) } }
+                fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
+                    .addOnSuccessListener { loc -> if (loc != null) { needFix = false; register(c, brands, loc) } else withLast() }
+                    .addOnFailureListener { withLast() }
             } catch (e: Exception) { Log.w("Geo", "refresh", e) }
         }.start()
     }
@@ -123,6 +127,7 @@ object Geo {
             val fused = LocationServices.getFusedLocationProviderClient(c)
             fused.lastLocation.addOnSuccessListener { last ->
                 if (last == null) return@addOnSuccessListener
+                if (needFix) { needFix = false; refresh(c) }
                 checkLeft(c, last)
                 val d = nearest(c, brands, last)?.second ?: return@addOnSuccessListener
                 if (d > NEAR) return@addOnSuccessListener
@@ -172,6 +177,12 @@ object Geo {
     fun exit(ctx: Context, fenceId: String) {
         if (Store.get("inStoreFence") != fenceId) return
         leaveStore(ctx)
+    }
+
+    /** Once a minute: a visit older than 3 h, or no location permission, ends it (its exit may never come). */
+    fun expireStore(ctx: Context) {
+        if (Store.get("inStoreCard") == null) return
+        if (!hasPermission(ctx) || Clock.now() - Store.long("inStoreAt", 0) > 3 * 3600_000L) leaveStore(ctx)
     }
 
     /** Forget the current store visit: home button, notification card action and arrival heads-up all go. */

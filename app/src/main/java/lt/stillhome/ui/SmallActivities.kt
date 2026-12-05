@@ -69,6 +69,7 @@ class LabelActivity : BlackActivity() {
 class DigestActivity : BlackActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        getSystemService(android.app.NotificationManager::class.java).cancel(lt.stillhome.service.GuardService.DIGEST_ID)
         setContent {
             val rows by App.db.dao().digestFlow().collectAsState(emptyList())
             val fmt = remember { SimpleDateFormat("EEE HH:mm", Locale.ENGLISH) }

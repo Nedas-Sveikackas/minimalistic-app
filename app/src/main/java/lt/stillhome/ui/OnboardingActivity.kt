@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import lt.stillhome.App
 import lt.stillhome.core.Apps
-import lt.stillhome.core.Blocked
 import lt.stillhome.core.Cats
 import lt.stillhome.core.Clock
 import lt.stillhome.core.Guard
@@ -280,12 +279,16 @@ class OnboardingActivity : BlackActivity() {
         if ("Checking something" in fo) out += Triple("reasonMin", "30", "Reason minimum 30 chars")
         if ("When bored" in wh || "Nothing specific" in fo) out += Triple("countdown", "20", "Gate countdown 20 s")
         if ("Messages" in fo) Detectors.withDetector.forEach { out += Triple("mode.$it", "chats", "${Apps.label(this, it)}: chats free") }
-        // blocked hours: night window (+ quiz adjustments) and school window
+        return out
+    }
+
+    /** Blocked hours: night window (+ quiz adjustments) and school window. Added via BlockHours ("hours"), instant. */
+    private fun blockWindows(school: Window): List<Window> {
+        val wh = m["when"] ?: emptySet()
+        val others = (1..7).mapNotNull { a["q$it.otherRule"] }
         val nightStart = 23 * 60 - (if ("In bed" in wh || "earlier night block" in others) 30 else 0)
         val nightEnd = 8 * 60 + (if ("Right after waking" in wh) 60 else 0)
-        val ws = listOf(Window((1..7).toSet(), nightStart, nightEnd), school)
-        out += Triple("blocked", Blocked.encode(ws), "Blocked hours: " + ws.joinToString(", ") { it.label() })
-        return out
+        return listOf(Window((1..7).toSet(), nightStart, nightEnd), school)
     }
 
     @Composable private fun Summary() {
@@ -293,9 +296,11 @@ class OnboardingActivity : BlackActivity() {
         var schoolEnd by remember { mutableIntStateOf(15 * 60) }
         val school = Window((1..5).toSet(), schoolStart, schoolEnd)
         val props = proposal(school)
+        val ws = blockWindows(school)
         Page {
             Title("Your rules")
             props.forEach { T("• " + it.third, 15.sp) }
+            T("• Blocked hours: " + ws.joinToString(", ") { it.label() }, 15.sp)
             val pull = m["pull"] ?: emptySet()
             if ("Likes & comments" in pull || "send to digest" in (1..7).mapNotNull { a["q$it.otherRule"] })
                 T("• Likes/comments/follows → ${if ("Likes & comments" in pull) "Drop" else "Digest"}", 15.sp)
@@ -324,6 +329,7 @@ class OnboardingActivity : BlackActivity() {
                 val stillWaiting = Rules.current()
                 val queued = if (stillWaiting == null) loose.firstOrNull()?.also { (k, v, d) -> Rules.change(k, v, d) } else null
                 val skipped = loose.filter { it !== queued }
+                ws.forEach { lt.stillhome.core.BlockHours.add(it) }   // adding = tightening: instant
                 applyFlags(goals)
                 val msg = buildList {
                     replaced?.let { add("Replaced the waiting change “${it.description}”.") }

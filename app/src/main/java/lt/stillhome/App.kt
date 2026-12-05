@@ -31,6 +31,7 @@ class App : Application() {
 
     private fun createChannels() {
         val nm = getSystemService(NotificationManager::class.java)
+        nm.deleteNotificationChannel("guard")   // old id got raised to urgent on HyperOS and popped up on every update
         nm.createNotificationChannel(NotificationChannel(CH_GUARD, "Status (lock screen)", NotificationManager.IMPORTANCE_LOW).apply {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setShowBadge(false)
         })
@@ -54,7 +55,7 @@ class App : Application() {
     companion object {
         lateinit var app: App; private set
         lateinit var db: AppDb; private set
-        const val CH_GUARD = "guard"
+        const val CH_GUARD = "status"
         const val CH_ALERT = "alert"
         const val CH_PING = "ping"
         const val CH_DIGEST = "digest"

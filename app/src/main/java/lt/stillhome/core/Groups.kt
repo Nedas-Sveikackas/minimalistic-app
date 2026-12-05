@@ -55,8 +55,16 @@ object Groups {
     /** If [pkg] is blocked by a switched-on group right now: (why, until). */
     fun blockedNow(ctx: Context, pkg: String, now: Long = Clock.now()): Pair<String, Long>? {
         if (pkg == ctx.packageName) return null
+        return blocked(now) { it.has(pkg) }
+    }
+
+    /** A website: blocked if a group holds its app (instagram.com = Instagram) or its label. */
+    fun siteBlocked(app: String?, cat: String, now: Long = Clock.now()) =
+        blocked(now) { g -> (app != null && g.has(app)) || (cat.isNotEmpty() && "cat:$cat" in g.members) }
+
+    private fun blocked(now: Long, hit: (Group) -> Boolean): Pair<String, Long>? {
         for (g in all()) {
-            if (!g.on || !g.has(pkg)) continue
+            if (!g.on || !hit(g)) continue
             if (g.always) return "${g.name} is blocked" to Long.MAX_VALUE   // no end: until you switch the group off
             Blocked.blockedUntil(g.windows, now)?.let { return "${g.name}: blocked right now" to it }
         }

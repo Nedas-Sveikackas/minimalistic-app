@@ -42,8 +42,8 @@ object Pending {
     private fun bootCount(ctx: Context) = android.provider.Settings.Global.getInt(ctx.contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0)
 
     /** At request time: remember the monotonic deadline + boot, so a wall-clock jump forward can't skip the hour. */
-    fun stamp(ctx: Context, id: Long) = Store.setAll(mapOf(
-        "pendingEl.$id" to (SystemClock.elapsedRealtime() + Rules.DELAY).toString(), "pendingBoot.$id" to bootCount(ctx).toString()))
+    fun stamp(ctx: Context, id: Long, wait: Long = Rules.DELAY) = Store.setAll(mapOf("pendingDur.$id" to wait.toString(),
+        "pendingEl.$id" to (SystemClock.elapsedRealtime() + wait).toString(), "pendingBoot.$id" to bootCount(ctx).toString()))
 
     /**
      * Monotonic ms still to wait. Same boot: until the stored deadline; after a reboot: until 1 h of uptime.
@@ -53,7 +53,8 @@ object Pending {
         if (Store.get("pendingNotified.$id") != null) return 0
         val el = Store.get("pendingEl.$id")?.toLongOrNull() ?: return 0
         val sameBoot = Store.get("pendingBoot.$id")?.toIntOrNull() == bootCount(ctx)
-        return (if (sameBoot) el else Rules.DELAY) - SystemClock.elapsedRealtime()
+        val dur = Store.get("pendingDur.$id")?.toLongOrNull() ?: Rules.DELAY
+        return (if (sameBoot) el else dur) - SystemClock.elapsedRealtime()
     }
 
     /** Startup: the old system allowed several pending changes; keep only the newest. */
@@ -80,7 +81,8 @@ object Pending {
     /** Cancel a pending change (status) + its alarm and notification. */
     fun drop(ctx: Context, id: Long) {
         val dao = App.db.dao()
-        if (dao.pending().any { it.id == id }) dao.setChangeStatus(id, "cancelled")   // never "cancel" an applied row
+        dao.pending().firstOrNull { it.id == id }?.let {   // never "cancel" an applied row
+            dao.setChangeStatus(id, "cancelled"); Rules.clearLabelMark(it.key) }
         clear(ctx, id)
     }
 
@@ -88,7 +90,7 @@ object Pending {
     fun clear(ctx: Context, id: Long) {
         ctx.getSystemService(AlarmManager::class.java).cancel(broadcast(ctx, DUE, id, 0))
         ctx.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
-        Store.setAll(mapOf("pendingNotified.$id" to null, "pendingEl.$id" to null, "pendingBoot.$id" to null))
+        Store.setAll(mapOf("pendingNotified.$id" to null, "pendingEl.$id" to null, "pendingBoot.$id" to null, "pendingDur.$id" to null))
     }
 
     /** Alarm + minute tick: post the reminder once the hour is over, once per change. */
@@ -117,7 +119,8 @@ object Pending {
     private fun post(ctx: Context, c: ChangeRow) {
         // Without permission nothing is shown; leave it unmarked so the tick posts it once notifications are allowed.
         if (!canNotify(ctx)) return
-        val text = "You asked to change ${c.description} an hour ago. Still want it?"
+        val ago = if (c.applyAt - c.time < Rules.DELAY) "15 minutes ago" else "an hour ago"
+        val text = "You asked to change ${c.description} $ago. Still want it?"
         val open = PendingIntent.getActivity(ctx, NOTIF_ID, Intent(ctx, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(ctx, App.CH_PENDING).setSmallIcon(R.drawable.ic_stat)

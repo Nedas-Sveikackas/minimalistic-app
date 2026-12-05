@@ -277,7 +277,7 @@ private fun Home(s: HomeStatus, x: HomeExtras, onSwipeUp: () -> Unit) {
                 onFocus = { open(SettingsActivity::class.java, "focus") })
             // Status pills: digest, blocker state (the store card lives top right now).
             // Only there when it has a pill, so the gaps between cards stay even (12 dp each).
-            val warn = !s.paused && s.guardOff
+            val warn = (!s.paused || lt.stillhome.core.SocialTimer.on()) && s.guardOff   // the timer needs the guard even with the blocker off
             if (warn || s.newCount > 0) {
                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
                 androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

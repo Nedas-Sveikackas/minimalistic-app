@@ -47,6 +47,9 @@ class GuardService : Service() {
         const val NOTIF_ID = 1
         const val WARN_ID = 2
         const val DIGEST_ID = 3
+        /** Digest times, minutes of day. Never set = 20:00; "" (all removed) = none. */
+        fun digestAt(): List<Int> = (if (Store.get("digestTimes") == null) listOf("1200") else Store.list("digestTimes"))
+            .mapNotNull { it.toIntOrNull() }.sorted()
         @Volatile var running = false
 
         fun start(ctx: Context) {
@@ -140,6 +143,14 @@ class GuardService : Service() {
         if (locked && (!wasLocked || tickCount % 5 == 0L)) GuardA11yService.instance?.lockRunning(justStarted = !wasLocked)
         wasLocked = locked
 
+        // social media timer ran out (own switch, works with the blocker off too): close the app,
+        // in front or in the background, and start the 3 min cooldown
+        for (pkg in lt.stillhome.core.SocialTimer.due(now)) {
+            lt.stillhome.core.SocialTimer.expire(pkg, now)
+            GuardA11yService.instance?.socialTimeUp(pkg)
+            notifyStatus()
+        }
+
         if (Guard.paused()) {   // master switch off: only keep counting screen time
             if (screenOn) screenBuf++
             if (now - lastFlush >= 30_000) { lastFlush = now; flush() }
@@ -149,6 +160,8 @@ class GuardService : Service() {
 
         // 1. sessions that just ran out -> Home + "Time's up" (enforced here, not by the launcher UI)
         for (s in Guard.expireDue(now)) {
+            // ended long ago (blocker was off / service dead): end it quietly, no stale "Time's up"
+            if (now - s.plannedEnd > 2 * 60_000L) { notifyStatus(); continue }
             Store.setAll(mapOf("intentCheck" to s.id.toString(), "intentCheckAt" to now.toString()))
             val a11y = GuardA11yService.instance
             if (a11y != null && GuardA11yService.fg?.target == s.target) a11y.timesUp(s.target, s.pkg, s.id)
@@ -187,6 +200,7 @@ class GuardService : Service() {
         GuardA11yService.instance?.recheck()   // a group's blocked time may have just started for the app in front
         notifyStatus()
         Geo.poll(this)   // store card fallback, self-limited to every 3 min
+        Geo.expireStore(this)
         digestTimes(now)
         weeklyReview(now)
         baselineEnd(now)
@@ -206,15 +220,14 @@ class GuardService : Service() {
     // ---------- scheduled things ----------
     private fun digestTimes(now: Long) {
         val m = Clock.minuteOfDay(now); val day = Clock.day(now)
-        for (t in Store.list("digestTimes").ifEmpty { listOf("1200") }.mapNotNull { it.toIntOrNull() }) {
-            val key = "$day@$t"
-            if (m >= t && m < t + 30 && Store.get("digest.last.$t") != key) {
-                Store.set("digest.last.$t", key)
-                val n = App.db.dao().unseenDigest()
-                if (n > 0) post(DIGEST_ID, App.CH_DIGEST, "Digest · $n new", "Tap to read everything that was held back",
-                    Intent(this, DigestActivity::class.java))
-            }
-        }
+        // latest passed time today not yet sent (no upper bound: a dozing phone catches up); earlier ones count as sent
+        val passed = digestAt().filter { m >= it }
+        val t = passed.maxOrNull() ?: return
+        if (Store.get("digest.last.$t") == "$day@$t") return
+        Store.setAll(passed.associate { "digest.last.$it" to "$day@$it" })
+        val n = App.db.dao().unseenDigest()
+        if (n > 0) post(DIGEST_ID, App.CH_DIGEST, "Digest · $n new", "Tap to read everything that was held back",
+            Intent(this, DigestActivity::class.java))
     }
 
     private fun weeklyReview(now: Long) {
@@ -296,7 +309,9 @@ class GuardService : Service() {
             b.setContentTitle("${label(session.target)} · time left")
                 .setUsesChronometer(true).setChronometerCountDown(true).setWhen(session.plannedEnd).setShowWhen(true)
         } else {
-            val today = App.db.dao().screenSince(Clock.day()).sumOf { it.seconds } * 1000 + screenBuf * 1000
+            // same number as the home card (usage events); own counter only without usage access
+            val today = lt.stillhome.core.ScreenTime.compute(this, Clock.date())?.total
+                ?: (App.db.dao().screenSince(Clock.day()).sumOf { it.seconds } * 1000 + screenBuf * 1000)
             val target = Store.int("targetMin", 120)
             var line = "${fmtDur(today)} today (goal ${fmtDur(target * 60_000L)})"
             if (Guard.focusActive(now)) line = "Focus until ${fmtHm(Clock.minuteOfDay(Guard.focusUntil()))}, $line"

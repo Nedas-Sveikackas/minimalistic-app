@@ -45,6 +45,16 @@ object Lockdown {
      * @param skipUninstall the uninstall-screen class/title rules are skipped (home sheet uninstalling
      *   ANOTHER app; the caller has already checked that the screen doesn't mention us).
      */
+    private val timeClasses = listOf("DateTimeSettings", "DateTimeSettingsActivity", "ZonePicker", "TimeZoneSettings")
+    private val timeTitles = setOf("Date & time", "Date and time", "Data ir laikas", "Time zone", "Laiko juosta")
+
+    /** Date & time / time zone page: changing the clock would end Downtime or a cooldown early. */
+    fun timePage(pkg: String, className: String?, s: Snapshot?): Boolean {
+        if (pkg !in packages) return false
+        if (className != null && timeClasses.any { className.endsWith(it) }) return true
+        return s?.barTitle?.trim() in timeTitles
+    }
+
     fun shouldBlock(pkg: String, className: String?, s: Snapshot?, ourLabel: String, skipUninstall: Boolean = false): String? {
         if (pkg !in packages) return null
         className?.let { c -> classes.firstOrNull { c.endsWith(it) && !(skipUninstall && it in uninstallClasses) }?.let { return "screen $it" } }

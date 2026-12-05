@@ -123,7 +123,8 @@ object Cats {
      */
     fun needsLabel(ctx: Context, pkg: String): Boolean {
         if (pkg == ctx.packageName || of(pkg) != UNLABELED) return false
-        if (Store.get("label.pending.$pkg") != null) return false   // labelled, waiting out the 24 h rule
+        // labelled, waiting out the 1 h rule (a marker without its pending change is stale: ignore it)
+        if (Store.get("label.pending.$pkg") != null && Rules.pendingFor("label.$pkg") != null) return false
         val ai = try { ctx.packageManager.getApplicationInfo(pkg, 0) } catch (_: Exception) { return false }
         if (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) return false
         return ctx.packageManager.getLaunchIntentForPackage(pkg) != null

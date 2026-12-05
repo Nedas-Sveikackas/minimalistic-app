@@ -16,25 +16,39 @@ object BlockHours {
     private val system = setOf("com.android.systemui", "android", "com.android.phone", "com.android.server.telecom",
         "com.android.incallui", "com.google.android.dialer", "com.android.contacts", "com.google.android.contacts",
         "com.android.permissioncontroller", "com.google.android.permissioncontroller", "com.android.emergency",
-        "com.android.settings", "com.miui.securitycenter", "com.miui.home")
+        "com.android.settings", "com.miui.securitycenter", "com.miui.home",
+        // messages + clock / alarms: same as focus mode allows
+        "com.android.mms", "com.google.android.apps.messaging", "com.android.deskclock", "com.google.android.deskclock")
 
     fun windows(): List<Window> = Store.list(KEY).mapNotNull { Window.decode(it) }
     fun add(w: Window) { if (w.days.isNotEmpty() && w.start != w.end && w !in windows()) save(windows() + w) }
     fun remove(w: Window) { save(windows() - w); setOn(w, true) }
 
     /** Periods switched off (alarm style): kept in the list, never block. */
-    private const val OFF = "hours.off"
+    const val OFF = "hours.off"
     fun isOn(w: Window) = w.encode() !in Store.list(OFF)
     fun setOn(w: Window, on: Boolean) { val l = Store.list(OFF) - w.encode(); Store.setList(OFF, if (on) l else l + w.encode()) }
     /** Edit in place (keeps its spot in the list). Same as another period = just drop the old one. */
     fun replace(old: Window, new: Window) {
         if (new.days.isEmpty() || new.start == new.end) return
         val ws = windows()
-        val wasOn = isOn(old)
+        val wasOn = if (new != old && new in ws) isOn(new) else isOn(old)   // merging into an existing one keeps its on/off
         save(if (new in ws) ws - old + (if (old == new) listOf(new) else emptyList()) else ws.map { if (it == old) new else it })
         setOn(old, true); setOn(new, wasOn)
     }
-    private fun save(ws: List<Window>) = Store.set(KEY, ws.joinToString("\n") { it.encode() }.ifEmpty { null })
+    private fun save(ws: List<Window>) = Store.set(KEY, enc(ws))
+    fun enc(ws: List<Window>) = ws.joinToString("\n") { it.encode() }.ifEmpty { null }
+
+    /** Would setting [key] ("hours" / "hours.off") to [v] end or shorten the block running now? */
+    fun looser(key: String, v: String?, now: Long = Clock.now()): Boolean {
+        val cur = until(now) ?: return false
+        fun l(s: String?) = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
+        val off = l(if (key == OFF) v else Store.get(OFF))
+        val ws = l(if (key == KEY) v else Store.get(KEY)).mapNotNull { Window.decode(it) }.filter { it.encode() !in off }
+        val nu = if (ws.isEmpty()) null else Blocked.blockedUntil(ws, now)
+        return nu == null || nu < cur
+    }
+    const val WAIT = 15 * 60_000L   // loosening a running block waits 15 min
 
     fun allowed(): List<String> = Store.list(ALLOW)
     fun toggle(pkg: String) = Store.setList(ALLOW, if (pkg in allowed()) allowed() - pkg else allowed() + pkg)

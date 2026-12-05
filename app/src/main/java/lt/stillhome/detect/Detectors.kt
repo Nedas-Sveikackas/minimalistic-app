@@ -152,15 +152,20 @@ object Detectors {
     fun domains(): Map<String, String> =
         Store.keys("domain.").associate { it.removePrefix("domain.") to Store.str(it, Cats.OTHER) }
 
+    /** "https://www.Site.com/x?y" -> "site.com": how sites are stored and matched. */
+    fun host(url: String) = url.trim().lowercase().removePrefix("https://").removePrefix("http://")
+        .substringBefore('/').substringBefore('?').removePrefix("www.").removePrefix("m.")
+
     private var lastChrome: Screen = Screen(Kind.FREE, "Chrome")
 
     private fun chrome(s: Snapshot): Screen {
         // The URL bar hides while scrolling / in fullscreen video: keep the last verdict then.
         val url = s.urlBar ?: return lastChrome
         val clean = url.lowercase().removePrefix("https://").removePrefix("http://")
-        val host = clean.substringBefore('/').substringBefore('?').removePrefix("www.").removePrefix("m.")
+        val host = host(clean)
         val path = clean.substringAfter('/', "")
-        val match = domains().entries.firstOrNull { (d, _) -> host == d || host.endsWith(".$d") }
+        // keys stored before the input was cleaned ("www.x.com", "https://x.com/") still match
+        val match = domains().mapKeys { host(it.key) }.entries.firstOrNull { (d, _) -> d.isNotEmpty() && (host == d || host.endsWith(".$d")) }
         val r = when {
             match == null -> Screen(Kind.FREE, host)
             (match.key == "youtube.com") && path.startsWith("shorts") -> Screen(Kind.BLOCK, "Shorts")

@@ -50,6 +50,8 @@ class GuardA11yService : AccessibilityService() {
     private var lastEnforceTarget = ""
     private var lastBack = 0L
     private var unknownSince = 0L
+    private var unknownPkg = ""
+    private var lastWinCheck = 0L
     private var imes: Set<String> = emptySet()
     private lateinit var ourLabel: String
 
@@ -70,7 +72,9 @@ class GuardA11yService : AccessibilityService() {
         // package), so during a full lock look at what is in front now and again once the animation settles.
         if (e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             checkPip()
-            if (fullLock()) { recheck(); main.postDelayed({ recheck() }, 600) }
+            val t = SystemClock.uptimeMillis()
+            if (t - lastWinCheck >= 500) { lastWinCheck = t; recheck() }   // app switch from Recents may send only this
+            if (fullLock()) main.postDelayed({ recheck() }, 600)
             return
         }
         val pkg = e.packageName?.toString() ?: return
@@ -149,6 +153,9 @@ class GuardA11yService : AccessibilityService() {
     /** A call (phone or VoIP like WhatsApp / Messenger) is going on: never pull its screen away. */
     private fun inCall() = getSystemService(android.media.AudioManager::class.java)?.mode.let {
         it == android.media.AudioManager.MODE_IN_CALL || it == android.media.AudioManager.MODE_IN_COMMUNICATION || it == android.media.AudioManager.MODE_RINGTONE }
+    /** Apps that can hold a call: only these stay usable during one, not every app. */
+    private fun callApp(pkg: String) = pkg in focusAllowed || pkg.contains("dialer") || Cats.of(pkg) == Cats.CHAT
+    private fun callHere(pkg: String) = callApp(pkg) && inCall()
     private val launchers by lazy {
         packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
             .map { it.activityInfo.packageName }.toSet()
@@ -277,7 +284,7 @@ class GuardA11yService : AccessibilityService() {
     }
 
     private fun handle(eventPkg: String, cls: String?) {
-        if (Guard.paused()) { pausedCooldown(eventPkg); return }   // master switch off: only cooldowns still hold
+        if (Guard.paused()) { pausedCooldown(eventPkg, cls); return }   // master switch off: only cooldowns still hold
         // Right after a notification tap the active window can still be the shade: look again once the app is up.
         // Same for blocked hours: a tapped notification would otherwise open the app past the block.
         if (cls != null && (lt.stillhome.core.Essay.due() || lt.stillhome.core.BlockHours.until() != null)) main.postDelayed({ recheck() }, 700)
@@ -286,6 +293,7 @@ class GuardA11yService : AccessibilityService() {
         settingsPassCheck(pkg)
         grantPassCheck(pkg)
         noteLockClass(pkg, eventPkg, cls)
+        if (pkg != unknownPkg) { unknownPkg = pkg; unknownSince = 0 }   // grace restarts per app
         if (pkg == packageName) { leaveGated(); return }   // our own Home / Gate (never gates itself)
 
         // ---- store checkout: Google Wallet is always allowed while you're in a store with a card ----
@@ -294,7 +302,7 @@ class GuardA11yService : AccessibilityService() {
         // ---- daily essay not written: any app opened another way (notification, recents, link) goes back to it ----
         if (pkg == eventPkg && cls != null && !cls.startsWith("android.")) { fgClass = cls; fgClassPkg = pkg }
         val inAppBrowser = fgClassPkg == pkg && fgClass.contains("browser", ignoreCase = true)   // eg Messenger's BrowserLiteActivity
-        if (lt.stillhome.core.Essay.due() && inAppBrowser && essayAllowed(pkg) && !inCall()) {
+        if (lt.stillhome.core.Essay.due() && inAppBrowser && essayAllowed(pkg) && !callHere(pkg)) {
             // Allowed app, but its built-in browser: Back (repeats per event until it closes) keeps you in the chat.
             val now = SystemClock.uptimeMillis()
             if (now - lastEssayKick > 700) {
@@ -303,7 +311,7 @@ class GuardA11yService : AccessibilityService() {
             }
             return
         }
-        if (lt.stillhome.core.Essay.due() && !essayAllowed(pkg) && !inCall()) {
+        if (lt.stillhome.core.Essay.due() && !essayAllowed(pkg) && !callHere(pkg)) {
             leaveGated()
             val now = SystemClock.uptimeMillis()
             if (now - lastEssayKick > 1500) {
@@ -318,31 +326,17 @@ class GuardA11yService : AccessibilityService() {
         }
 
         // ---- whole-phone focus: only calls, messages, the clock and system screens ----
-        if (Guard.focusStrict() && pkg !in focusAllowed && !pkg.contains("inputmethod") && !pkg.contains("dialer")) {
+        if (Guard.focusStrict() && pkg !in focusAllowed && !pkg.contains("inputmethod") && !pkg.contains("dialer") && !callHere(pkg)) {
             leaveGated()
             performGlobalAction(GLOBAL_ACTION_HOME)
             toast("Focus mode until ${lt.stillhome.core.fmtHm(Clock.minuteOfDay(Guard.focusUntil()))}")
             return
         }
 
-        // ---- lockdown (protect the off switch) ----
-        if (pkg in Lockdown.packages && Guard.lockdownArmed()) {
-            val snap = root?.let { Snapshot(it) }
-            // Home sheet uninstalling ANOTHER app: skip the uninstall-screen rules, unless the screen mentions us.
-            val skipUninstall = Guard.uninstallPass() != null && snap != null && !mentionsUs(snap)
-            val why = Lockdown.shouldBlock(pkg, if (pkg == eventPkg) cls else null, snap, ourLabel, skipUninstall)
-            if (why != null && grantOpen(snap)) {
-                if (lastGrantLog != lockClass) { lastGrantLog = lockClass; Guard.log("lockdown", "$pkg: grant pass (${Guard.grantPass()}) opened $lockClass ($why)") }
-            } else if (why != null) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                Guard.log("lockdown", "$pkg: $why")
-                toast("Locked: $ourLabel's settings are protected")
-                return
-            }
-        }
+        if (lockdown(pkg, eventPkg, cls, root)) return
 
         // ---- blocked hours: everything but the picked essential apps (calls, keyboards, system always work) ----
-        if (pkg !in imes && pkg !in launchers && pkg !in focusAllowed)
+        if (pkg !in imes && pkg !in launchers && !callHere(pkg))   // BlockHours.exempt covers system / messages / clock
             lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
         if (pkg !in imes && pkg !in launchers && socialTimer(pkg)) return
 
@@ -391,7 +385,11 @@ class GuardA11yService : AccessibilityService() {
                         return
                     }
                 } else unknownSince = 0
-                when (val d = Guard.decide(target, pkg, cat)) {
+                val d = Guard.decide(target, pkg, cat).let {
+                    // picked minutes on the social timer = already asked: no second (reason) prompt
+                    if (it is Decision.Gate && lt.stillhome.core.SocialTimer.applies(pkg) && lt.stillhome.core.SocialTimer.running(pkg)) Decision.Allow else it
+                }
+                when (d) {
                     Decision.Allow -> setFg(Fg(pkg, target, cat, screen))
                     else -> enforce(d, target, pkg, cat)
                 }
@@ -400,12 +398,38 @@ class GuardA11yService : AccessibilityService() {
     }
 
     /** Blocker off: nothing is gated, but an app (or its website) in cooldown stays locked. Chats-free screens stay free. */
-    private fun pausedCooldown(eventPkg: String) {
+    /** Lockdown (protect the off switch) + the clock during Downtime / cooldowns. True = sent home. */
+    private fun lockdown(pkg: String, eventPkg: String, cls: String?, root: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+        if (pkg !in Lockdown.packages) return false
+        val snap = root?.let { Snapshot(it) }
+        if (Guard.timeLocked() && Lockdown.timePage(pkg, if (pkg == eventPkg) cls ?: lockClass else lockClass, snap)) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            Guard.log("lockdown", "$pkg: date & time locked")
+            toast("Locked: the clock can't change during Downtime or a cooldown")
+            return true
+        }
+        if (!Guard.lockdownArmed()) return false
+        // Home sheet uninstalling ANOTHER app: skip the uninstall-screen rules, unless the screen mentions us.
+        val skipUninstall = Guard.uninstallPass() != null && snap != null && !mentionsUs(snap)
+        val why = Lockdown.shouldBlock(pkg, if (pkg == eventPkg) cls else null, snap, ourLabel, skipUninstall) ?: return false
+        if (grantOpen(snap)) {
+            if (lastGrantLog != lockClass) { lastGrantLog = lockClass; Guard.log("lockdown", "$pkg: grant pass (${Guard.grantPass()}) opened $lockClass ($why)") }
+            return false
+        }
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        Guard.log("lockdown", "$pkg: $why")
+        toast("Locked: $ourLabel's settings are protected")
+        return true
+    }
+
+    private fun pausedCooldown(eventPkg: String, cls: String? = null) {
         if (lt.stillhome.core.BlockHours.until() != null && eventPkg != "com.android.systemui") main.postDelayed({ recheck() }, 700)
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg
         if (pkg == packageName) { leaveGated(); return }
-        if (!pkg.contains("inputmethod") && pkg !in imes && pkg !in launchers)
+        noteLockClass(pkg, eventPkg, cls)
+        if (lockdown(pkg, eventPkg, cls, root)) return
+        if (!pkg.contains("inputmethod") && pkg !in imes && pkg !in launchers && !callHere(pkg))
             lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
         if (socialTimer(pkg)) return
         if (!inScope(pkg)) { leaveGated(); return }
@@ -416,31 +440,64 @@ class GuardA11yService : AccessibilityService() {
         leaveGated()
     }
 
+    /** Backup for the service ticker: look at the front app the moment a picked time runs out. */
     private val timerEnd = Runnable { recheck() }
 
-    /** Social media timer (its own switch): no time picked, or time ran out -> home + "how many minutes?". */
+    /**
+     * Social media timer (its own switch). No time picked -> home + "how many minutes?".
+     * Time ran out -> app closed + 3 min cooldown for every Social app, then the picker again.
+     */
     private fun socialTimer(pkg: String): Boolean {
-        if (!lt.stillhome.core.SocialTimer.applies(pkg)) return false
+        val st = lt.stillhome.core.SocialTimer
+        if (!st.applies(pkg)) return false
         val now = Clock.now()
-        val end = lt.stillhome.core.SocialTimer.endsAt(pkg)
-        if (end > now) {   // still has time: check again the moment it runs out
-            main.removeCallbacks(timerEnd); main.postDelayed(timerEnd, end - now + 300)
+        if (!Guard.paused() && (Guard.focusActive(now) || lt.stillhome.core.Groups.blockedNow(this, pkg, now) != null)) return false   // their lock shows instead
+        val end = st.endsAt(pkg)
+        if (end > now) {   // still has time (GuardService ends it; this is the backup)
+            main.removeCallbacks(timerEnd); main.postDelayed(timerEnd, end - now + 1500)
             return false
         }
+        if (end > 0) {     // ran out and the ticker hasn't handled it yet
+            st.expire(pkg, now); timeUpInFront(pkg); return true
+        }
+        st.cooldown(now)?.let { until -> enforce(Decision.Locked("Social media cooldown", until), pkg, pkg, Cats.of(pkg)); return true }
         val t = SystemClock.uptimeMillis()
         if (pkg == lastEnforceTarget && t - lastEnforce < 1500) return true
         lastEnforce = t; lastEnforceTarget = pkg
         leaveGated()
-        if (end > 0) {   // time just ran out: only close the app. the next open asks again
-            lt.stillhome.core.SocialTimer.clear(pkg)
-            try {
-                startActivity(Intent(this, lt.stillhome.ui.GrassActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-            } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
-            return true
-        }
         goHomeThen(Intent(this, GateActivity::class.java).putExtra("mode", "timer").putExtra("pkg", pkg).putExtra("target", pkg))
         return true
+    }
+
+    /** Called by GuardService the second a social timer runs out (the timer is already expired). */
+    fun socialTimeUp(pkg: String) = main.post {
+        if (frontPkg() == pkg) timeUpInFront(pkg) else closeInBackground(pkg)
+    }
+
+    /** In front: fade to the "touch grass" line, then home; the app is closed once it's behind us. */
+    private fun timeUpInFront(pkg: String) {
+        lastEnforce = SystemClock.uptimeMillis(); lastEnforceTarget = pkg
+        leaveGated()
+        try {
+            startActivity(Intent(this, lt.stillhome.ui.GrassActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_USER_ACTION or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        } catch (_: Exception) { performGlobalAction(GLOBAL_ACTION_HOME) }
+        main.postDelayed({ closeInBackground(pkg) }, 2500)
+    }
+
+    /**
+     * Close an app whose time ran out while it sat in the background. Android 14+ won't let us kill
+     * another app's process, so: stop anything it's playing, ask the system to drop it (works where
+     * allowed), and make the next open start it fresh instead of resuming where it was.
+     */
+    private fun closeInBackground(pkg: String) {
+        try {
+            getSystemService(android.media.session.MediaSessionManager::class.java)
+                .getActiveSessions(android.content.ComponentName(this, lt.stillhome.notif.NotifService::class.java))
+                .filter { it.packageName == pkg }.forEach { it.transportControls.pause() }
+        } catch (_: Exception) {}   // needs notification access
+        try { getSystemService(android.app.ActivityManager::class.java).killBackgroundProcesses(pkg) } catch (_: Exception) {}
+        Guard.log("timer", "time ran out: closed $pkg")
     }
 
     /** FAIL CLOSED: an unidentified screen is metered; if it lasts >5 s, flag the detector as broken. */
@@ -464,6 +521,7 @@ class GuardA11yService : AccessibilityService() {
     }
 
     private fun leaveGated() {
+        unknownSince = 0
         if (fg != null) { fg = null; Gray.set(this, false) }
     }
 
@@ -519,7 +577,7 @@ class GuardA11yService : AccessibilityService() {
         // blocked hours close ANY non-allowed PiP (even with the guard paused, like the rest of blocked hours)
         if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) {
             if (Guard.paused()) return
-            if (!Cats.isGated(this, pkg)) return
+            if (!Cats.gatedAtLaunch(this, pkg)) return   // reels-only / chats-free apps keep their PiP
             val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
             if (allowed) return
         }

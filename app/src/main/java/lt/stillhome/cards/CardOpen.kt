@@ -49,7 +49,10 @@ object CardOpen {
         return i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    fun open(ctx: Context, id: Long) = ctx.startActivity(intent(ctx, id))
+    fun open(ctx: Context, id: Long) {
+        try { ctx.startActivity(intent(ctx, id)) }   // no Play Store / app gone between check and start
+        catch (_: Exception) { android.widget.Toast.makeText(ctx, "Can't open this card", android.widget.Toast.LENGTH_SHORT).show() }
+    }
 
     /** "You're at Maxima" heads-up with a tap-to-open card. Posted once per store visit. */
     fun notifyArrival(ctx: Context, card: CardRow, storeName: String) {

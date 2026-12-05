@@ -65,7 +65,16 @@ private fun GateRoot(x: Bundle, home: () -> Unit, finish: () -> Unit) {
     val pkg = x.getString("pkg") ?: target
     when (x.getString("mode") ?: "gate") {
         "timesup", "intent" -> IntentCheck(x.getLong("session"), x.getString("mode") == "timesup", home)
-        "timer" -> TimerPage(pkg, x.getBoolean("over"), home, finish)
+        "timer" -> {
+            val cat = x.getString("cat") ?: Cats.of(pkg)
+            val d = Guard.decide(target, pkg, cat)   // focus / groups / downtime beat the picker
+            val cool = lt.stillhome.core.SocialTimer.cooldown()
+            when {
+                d is Decision.Locked -> LockPage(target, pkg, cat, d.why, d.until, home)
+                cool != null -> LockPage(target, pkg, cat, "Social media cooldown", cool, home)
+                else -> TimerPage(pkg, x.getBoolean("over"), home, finish)
+            }
+        }
         "lock" -> LockPage(target, pkg, x.getString("cat") ?: Cats.of(pkg), x.getString("why") ?: "", x.getLong("until"), home)
         else -> GatePage(target, pkg, x.getString("cat") ?: Cats.of(pkg), home, finish)
     }
@@ -181,6 +190,10 @@ private fun LockPage(target: String, pkg: String, cat: String, why: String, unti
     LaunchedEffect(until) { while (true) { delay(1000); now = Clock.now() } }
     BackHandler { home() }
     if (now >= until) {   // lock over: apps that are otherwise free just open, gated ones get the normal Gate
+        if (lt.stillhome.core.SocialTimer.applies(pkg)) {   // social cooldown over: ask the minutes again
+            TimerPage(pkg, false, home) { (ctx as? android.app.Activity)?.finish() }
+            return
+        }
         if (!Cats.gatedAtLaunch(ctx, pkg)) {
             LaunchedEffect(Unit) { lt.stillhome.core.Apps.launch(ctx, pkg); (ctx as? android.app.Activity)?.finish() }
             return

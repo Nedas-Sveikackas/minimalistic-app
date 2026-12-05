@@ -53,7 +53,7 @@ object Guard {
     }
 
     fun lockdownArmed(now: Long = Clock.now()): Boolean {
-        if (paused()) return false
+        if (paused() && !timeLocked(now)) return false   // off switch can't be used to escape a lock
         val at = Store.long("lockdownAt", 0)
         return at > 0 && now >= at && Store.str("lockdown", "1") != "0"
     }
@@ -150,12 +150,17 @@ object Guard {
     fun decide(target: String, pkg: String, cat: String, now: Long = Clock.now()): Decision {
         // Blocked hours hold even with the blocker switched off, like cooldowns (owner, 2026-11-07).
         BlockHours.blockedNow(lt.stillhome.App.app, pkg, now)?.let { return Decision.Locked(it.first, it.second) }
+        // Social media cooldown covers the app's website too (instagram.com in Chrome).
+        if (target.startsWith("chrome:")) cooldownKey(target).takeIf { it != target && SocialTimer.applies(it) }
+            ?.let { SocialTimer.cooldown(now)?.let { u -> return Decision.Locked("Social media cooldown", u) } }
         // Cooldowns hold even with the blocker switched off (owner, 2026-11-06).
         if (paused()) return appCooldownUntil(target, now)?.let { Decision.Locked("Cooldown", it) } ?: Decision.Allow
         if (passActive(pkg, now) || (pkg == SETTINGS && settingsPass(now))) return Decision.Allow
         if (focusActive(now)) return Decision.Locked("Focus mode", focusUntil())   // focus beats running sessions
         // App groups: blocked always or in their time periods (beats running sessions too).
         Groups.blockedNow(lt.stillhome.App.app, pkg, now)?.let { return Decision.Locked(it.first, it.second) }
+        if (target.startsWith("chrome:")) Groups.siteBlocked(cooldownKey(target).takeIf { it != target }, cat, now)
+            ?.let { return Decision.Locked(it.first, it.second) }
         if (session(target, now) != null) return Decision.Allow
         appCooldownUntil(target, now)?.let { return Decision.Locked("Cooldown", it) }
         // No daily budgets (owner, 2026-11-03): the Gate asks why + how long.
@@ -183,6 +188,14 @@ object Guard {
         "x.com" to "com.twitter.android", "twitter.com" to "com.twitter.android",
         "reddit.com" to "com.reddit.frontpage", "threads.net" to "com.instagram.barcelona", "threads.com" to "com.instagram.barcelona",
     )
+    /** Any app's cooldown running now (blocker off doesn't end them). */
+    fun anyCooldown(now: Long = Clock.now()) = dao.sessionsSince(now - 24 * 3600_000L)
+        .any { (now >= it.plannedEnd || it.end > 0) && cooldownEnd(if (it.end > 0) it.end else it.plannedEnd, it.plannedMin) > now }
+
+    /** Downtime or any cooldown: the clock and the off switch stay locked. */
+    fun timeLocked(now: Long = Clock.now()) =
+        BlockHours.until(now) != null || SocialTimer.cooldown(now) != null || anyCooldown(now)
+
     fun cooldownKey(target: String) = target.removePrefix("chrome:").let { d -> if (target.startsWith("chrome:")) siteApp[d] ?: target else target }
 
     fun cooldownEnd(sessionEnd: Long, plannedMin: Int) = sessionEnd + plannedMin * 60_000L

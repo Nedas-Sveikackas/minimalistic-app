@@ -217,11 +217,15 @@ class ReviewActivity : BlackActivity() {
         return Clock.now() - last > 28 * 86400_000L
     }
 
+    /** Same engine as the home card, summed over the review's days. */
     private fun usagePerApp(from: Long): List<Pair<String, Long>> = try {
-        val usm = getSystemService(UsageStatsManager::class.java)
-        usm.queryAndAggregateUsageStats(from, Clock.now()).values
-            .filter { it.totalTimeInForeground > 60_000 && it.packageName != packageName }
-            .map { it.packageName to it.totalTimeInForeground }.sortedByDescending { it.second }
+        val sum = HashMap<String, Long>()
+        var d = Clock.date(from)
+        while (d <= Clock.date()) {
+            lt.stillhome.core.ScreenTime.day(this, d)?.apps?.forEach { sum.merge(it.pkg, it.ms, Long::plus) }
+            d = d.plusDays(1)
+        }
+        sum.filter { it.value > 60_000 && it.key != packageName }.toList().sortedByDescending { it.second }
     } catch (_: Exception) { emptyList() }
 
     private fun goHome() { startActivity(Intent(this, MainActivity::class.java)); finish() }

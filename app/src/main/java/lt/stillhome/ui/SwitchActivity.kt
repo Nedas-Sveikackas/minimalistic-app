@@ -45,7 +45,7 @@ class SwitchActivity : BlackActivity() {
                 Title("Stillhome switch")
                 T(if (on) "App blocker is on" else "App blocker is off", 30.sp, if (on) White else Red)
                 T(if (on) "Gate, limits, lockdown, and notification filter are active."
-                  else "Nothing is blocked or filtered. The home screen still works.", 15.sp, Dim)
+                  else "No reason screens or filter. Downtime and cooldowns still lock.", 15.sp, Dim)
                 Spacer(Modifier.height(16.dp))
                 ToggleRow("App blocker", sub = if (on) "On" else "Off", on = on, onToggle = { setGuard(this@SwitchActivity, !on); on = !on })
                 Spacer(Modifier.height(24.dp))
