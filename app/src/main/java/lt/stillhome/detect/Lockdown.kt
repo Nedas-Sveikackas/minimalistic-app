@@ -49,10 +49,13 @@ object Lockdown {
     private val timeTitles = setOf("Date & time", "Date and time", "Data ir laikas", "Time zone", "Laiko juosta")
 
     /** Date & time / time zone page: changing the clock would end Downtime or a cooldown early. */
-    fun timePage(pkg: String, className: String?, s: Snapshot?): Boolean {
+    fun timePage(pkg: String, className: String?, s: Snapshot?): Boolean = timePageOf(pkg, className, s?.barTitle)
+
+    /** Pure part (testable without a view tree). */
+    fun timePageOf(pkg: String, className: String?, title: String?): Boolean {
         if (pkg !in packages) return false
         if (className != null && timeClasses.any { className.endsWith(it) }) return true
-        return s?.barTitle?.trim() in timeTitles
+        return title?.trim() in timeTitles
     }
 
     fun shouldBlock(pkg: String, className: String?, s: Snapshot?, ourLabel: String, skipUninstall: Boolean = false): String? {

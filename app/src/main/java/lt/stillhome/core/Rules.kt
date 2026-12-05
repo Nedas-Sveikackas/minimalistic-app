@@ -78,8 +78,19 @@ object Blocked {
         var m = mow; var n = 0
         while (bits[m % (7 * 1440)] && n < 7 * 1440) { m++; n++ }
         // end = first free local minute, mapped back through the zone (DST safe)
-        return Clock.dateTime(now).withSecond(0).withNano(0).plusMinutes(n.toLong())
-            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        return localToMs(Clock.dateTime(now).withSecond(0).withNano(0).plusMinutes(n.toLong()), now)
+    }
+
+    /**
+     * Local end time to epoch ms. Spring gap (time doesn't exist): the moment of the jump.
+     * Autumn overlap: the earlier one, unless that is already past (then the repeated hour).
+     */
+    private fun localToMs(end: java.time.LocalDateTime, now: Long): Long {
+        val zone = java.time.ZoneId.systemDefault()
+        val tr = zone.rules.getTransition(end)
+        if (tr != null && tr.isGap) return tr.instant.toEpochMilli()
+        val z = end.atZone(zone)
+        return (if (z.toInstant().toEpochMilli() < now) z.withLaterOffsetAtOverlap() else z).toInstant().toEpochMilli()
     }
 }
 

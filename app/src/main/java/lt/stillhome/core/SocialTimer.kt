@@ -30,10 +30,12 @@ object SocialTimer {
 
     /** Time ran out for [pkg]: forget its timer and lock every Social app for 3 min from the moment it ran out. */
     fun expire(pkg: String, now: Long = Clock.now()) {
-        val end = endsAt(pkg).takeIf { it > 0 } ?: now
-        val until = maxOf(cooldownUntil(), end + COOLDOWN_MS)
-        Store.setAll(mapOf("$PREFIX$pkg" to "0", COOLDOWN to until.toString()))
+        Store.setAll(mapOf("$PREFIX$pkg" to "0", COOLDOWN to cooldownAfter(endsAt(pkg), cooldownUntil(), now).toString()))
     }
+
+    /** Pure: cooldown end after a timer ending at [endsAt] (0 = unknown, use [now]); never shortens [existing]. */
+    fun cooldownAfter(endsAt: Long, existing: Long, now: Long): Long =
+        maxOf(existing, (endsAt.takeIf { it > 0 } ?: now) + COOLDOWN_MS)
 
     fun cooldownUntil() = Store.long(COOLDOWN, 0)
     /** End of the 3 min Social cooldown, or null when there is none right now. */

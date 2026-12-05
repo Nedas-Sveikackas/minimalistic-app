@@ -575,7 +575,8 @@ class GuardA11yService : AccessibilityService() {
         android.util.Log.d("StillPip", "pip window title=${pip.title} pkg=$pkg")
         if (pkg == null) return
         // blocked hours close ANY non-allowed PiP (even with the guard paused, like the rest of blocked hours)
-        if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) {
+        if (pkg == Cats.CHROME) { if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null && !chromePipLocked()) return }
+        else if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) {
             if (Guard.paused()) return
             if (!Cats.gatedAtLaunch(this, pkg)) return   // reels-only / chats-free apps keep their PiP
             val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
@@ -585,6 +586,20 @@ class GuardA11yService : AccessibilityService() {
         if (now - lastPip < 2500) return
         lastPip = now
         closePip(pip)
+    }
+
+    /**
+     * Chrome PiP: we can't tell which site it shows, so close it while any recent chrome: site is
+     * in its cooldown (also the Social one), unless a site session is still running. Cooldowns hold with the blocker off.
+     */
+    private fun chromePipLocked(): Boolean {
+        val now = Clock.now()
+        if (Guard.openSessions().any { it.target.startsWith("chrome:") && now < it.plannedEnd }) return false
+        val sites = lt.stillhome.App.db.dao().sessionsSince(now - 24 * 3600_000L)
+            .map { it.target }.filter { it.startsWith("chrome:") }.distinct()
+        val social = lt.stillhome.core.SocialTimer.cooldown(now) != null
+        return sites.any { t -> Guard.appCooldownUntil(t, now) != null ||
+            (social && Guard.cooldownKey(t).let { it != t && lt.stillhome.core.SocialTimer.applies(it) }) }
     }
 
     /**

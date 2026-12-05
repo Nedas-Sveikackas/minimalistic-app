@@ -42,9 +42,14 @@ object BlockHours {
     /** Would setting [key] ("hours" / "hours.off") to [v] end or shorten the block running now? */
     fun looser(key: String, v: String?, now: Long = Clock.now()): Boolean {
         val cur = until(now) ?: return false
+        return looserThan(cur, if (key == KEY) v else Store.get(KEY), if (key == OFF) v else Store.get(OFF), now)
+    }
+
+    /** Pure: do periods [hours] minus switched-off [off] end the block running until [cur] earlier (or not at all)? */
+    fun looserThan(cur: Long, hours: String?, off: String?, now: Long): Boolean {
         fun l(s: String?) = s?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
-        val off = l(if (key == OFF) v else Store.get(OFF))
-        val ws = l(if (key == KEY) v else Store.get(KEY)).mapNotNull { Window.decode(it) }.filter { it.encode() !in off }
+        val offs = l(off)
+        val ws = l(hours).mapNotNull { Window.decode(it) }.filter { it.encode() !in offs }
         val nu = if (ws.isEmpty()) null else Blocked.blockedUntil(ws, now)
         return nu == null || nu < cur
     }
