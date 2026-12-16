@@ -86,7 +86,12 @@ private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val name = remember(pkg) { Apps.label(ctx, pkg) }
     var minutes by remember { mutableIntStateOf(1) }   // always starts at 1 min, never remembers the last pick
-    BackHandler { home() }
+    // Cancel on a reels-only app (Instagram, Snapchat): back to the page before the reels, not home
+    val cancel = {
+        val svc = lt.stillhome.service.GuardA11yService.instance
+        if (!over && svc != null && lt.stillhome.detect.Detectors.chatsFree(pkg)) { svc.backFromReels(pkg); finish() } else home()
+    }
+    BackHandler { cancel() }
     Page {
         Title(name)
         if (over) T("Time's up.", 18.sp, Red)
@@ -101,7 +106,7 @@ private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -
                 Apps.launch(ctx, pkg)
                 finish()
             }
-            Btn("Cancel") { home() }
+            Btn("Cancel") { cancel() }
         }
     }
 }

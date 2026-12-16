@@ -378,6 +378,7 @@ class GuardA11yService : AccessibilityService() {
             Kind.FREE -> {
                 unknownSince = 0
                 if (pkg == Detectors.IG && snap != null) { igThread = Detectors.igDmThread(snap); dmReelAt = 0 }
+                noteFree(pkg, screen, snap)
                 if (pkg == Cats.CHROME) { leaveGated(); return }    // a normal website
                 setFg(Fg(pkg, target, cat, screen))
             }
@@ -392,6 +393,7 @@ class GuardA11yService : AccessibilityService() {
                     }
                 } else unknownSince = 0
                 if (pkg == Detectors.IG && screen.name == "Reels" && dmReel(snap)) { setFg(Fg(pkg, target, cat, screen)); return }
+                if (stepBack(pkg, root, snap)) return
                 if (toChats(pkg, root)) return
                 if (Detectors.chatsFree(pkg) && socialTimer(pkg)) return   // reels / Spotlight: picker or cooldown
                 val d = Guard.decide(target, pkg, cat).let {
@@ -452,11 +454,13 @@ class GuardA11yService : AccessibilityService() {
         val screen = snap?.let { Detectors.classify(pkg, it) }
         if (screen?.kind == Kind.FREE) {
             if (pkg == Detectors.IG) { igThread = Detectors.igDmThread(snap); dmReelAt = 0 }
+            noteFree(pkg, screen, snap)
             leaveGated(); return
         }
         if (pkg == Detectors.IG && screen?.name == "Reels" && dmReel(snap)) { leaveGated(); return }
         // cold start: no window yet, so nothing says it's reels. Look again instead of asking for minutes.
         if (Detectors.chatsFree(pkg) && screen == null) { main.postDelayed({ recheck() }, 800); return }
+        if (stepBack(pkg, root, snap)) return
         if (toChats(pkg, root)) return
         if (Detectors.chatsFree(pkg) && socialTimer(pkg)) return
         val target = screen?.target ?: pkg
@@ -690,11 +694,48 @@ class GuardA11yService : AccessibilityService() {
         return true
     }
     /** Snapchat's bottom bar has no view ids: the chat icon is the one left of "Camera". */
-    private fun snapChatTab(root: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+    private fun snapChatTab(root: android.view.accessibility.AccessibilityNodeInfo?) = snapTab(root, -1)
+    /** A Snapchat bottom bar item by its place next to "Camera": Map -2, Chat -1, Camera 0, Stories +1. */
+    private fun snapTab(root: android.view.accessibility.AccessibilityNodeInfo?, offset: Int): android.view.accessibility.AccessibilityNodeInfo? {
         val cam = root?.findAccessibilityNodeInfosByText("Camera")?.firstOrNull { it.contentDescription?.toString() == "Camera" } ?: return null
         val p = cam.parent ?: return null
         val i = (0 until p.childCount).firstOrNull { p.getChild(it) == cam } ?: return null
-        return if (i > 0) p.getChild(i - 1) else null
+        return if (i + offset in 0 until p.childCount) p.getChild(i + offset) else null
+    }
+
+    // ---------- Cancel on the reels picker: back to the page before the reels ----------
+    private val lastFree = HashMap<String, String>()
+    private var stepBackPkg = ""
+    private var stepBackUntil = 0L
+    private var stepBackAt = 0L
+    private fun noteFree(pkg: String, screen: Screen, snap: Snapshot?) {
+        if (!Detectors.chatsFree(pkg)) return
+        if (pkg == stepBackPkg) stepBackUntil = 0   // made it back
+        lastFree[pkg] = if (pkg == Detectors.IG) snap?.selectedTab ?: lastFree[pkg] ?: "feed_tab" else screen.name
+    }
+    /** Called from the picker's Cancel: reopen the app; [stepBack] then leaves the reels for the last free page. */
+    fun backFromReels(pkg: String) = main.post {
+        stepBackPkg = pkg; stepBackUntil = SystemClock.uptimeMillis() + 5000; stepBackAt = 0
+        igFrontAt = 0   // not a fresh open: no jump to the chats
+        packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+    private fun stepBack(pkg: String, root: android.view.accessibility.AccessibilityNodeInfo?, snap: Snapshot?): Boolean {
+        val t = SystemClock.uptimeMillis()
+        if (pkg != stepBackPkg || t > stepBackUntil) return false
+        if (t - stepBackAt < 700) return true   // the last tap is still moving the page
+        stepBackAt = t
+        val node = when {
+            pkg == Detectors.IG && snap?.selectedTab == "clips_tab" ->   // the Reels tab: tap the tab he came from
+                root?.findAccessibilityNodeInfosByViewId("${Detectors.IG}:id/${lastFree[pkg]?.takeIf { it.endsWith("_tab") && it != "clips_tab" } ?: "feed_tab"}")?.firstOrNull()
+            pkg == Detectors.SNAP -> snapTab(root, when (lastFree[pkg]) {
+                "Map" -> -2; "Chats", "Chat thread", "Snap from a friend", "Friend profile" -> -1; "Stories", "Story viewer" -> 1; else -> 0 })
+            else -> null   // a reel opened over a page (profile, feed): Back closes it
+        }
+        var n = node
+        while (n != null && !n.isClickable) n = n.parent
+        if (n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) != true) performGlobalAction(GLOBAL_ACTION_BACK)
+        main.postDelayed({ recheck() }, 800)
+        return true
     }
 
     private fun setFg(f: Fg) {
