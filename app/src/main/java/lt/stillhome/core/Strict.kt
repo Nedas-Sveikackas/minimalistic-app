@@ -7,7 +7,7 @@ import lt.stillhome.data.Store
 
 /**
  * Hard rules. No setting turns them off and they hold with the app blocker switched off too, like cooldowns:
- *  - TikTok and every browser except Chrome are always locked.
+ *  - Every browser except Chrome is always locked (TikTok's app is timed: see SocialTimer; its website stays locked).
  *  - Content filter: sites, searches and chat words from assets/filter.txt.
  *  - Chrome incognito is closed (see [lt.stillhome.notif.NotifService] and the accessibility service).
  *  - Discord: 5 min at a time, then 10 min locked. A call is never cut.
@@ -26,7 +26,6 @@ object Strict {
 
     /** Why [pkg] is always locked, or null. */
     fun blockedApp(ctx: Context, pkg: String): String? = when {
-        pkg in tiktok -> "TikTok is blocked"
         pkg in knownBrowsers || (pkg != Cats.CHROME && pkg != ctx.packageName && Cats.isBrowser(ctx, pkg)) -> "Only Chrome is allowed as a browser"
         else -> null
     }

@@ -68,10 +68,13 @@ private fun GateRoot(x: Bundle, home: () -> Unit, finish: () -> Unit) {
         "timer" -> {
             val cat = x.getString("cat") ?: Cats.of(pkg)
             val d = Guard.decide(target, pkg, cat)   // focus / groups / downtime beat the picker
-            val cool = lt.stillhome.core.SocialTimer.cooldown()
+            val st = lt.stillhome.core.SocialTimer
+            val cool = st.cooldown(pkg)
+            val morning = st.morning(pkg)
             when {
                 d is Decision.Locked -> LockPage(target, pkg, cat, d.why, d.until, home)
-                cool != null -> LockPage(target, pkg, cat, "Social media cooldown", cool, home)
+                morning != null -> LockPage(target, pkg, cat, "Social media opens later this morning", morning, home)
+                cool != null -> LockPage(target, pkg, cat, st.why(pkg), cool, home)
                 else -> TimerPage(pkg, x.getBoolean("over"), home, finish)
             }
         }
@@ -98,7 +101,7 @@ private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -
         T("How many minutes do you want $name open?", 18.sp, White)
         T("When they run out, $name closes.", 13.sp, Dim)
         Spacer(Modifier.height(16.dp))
-        TimeSlider(lt.stillhome.core.SocialTimer.options, minutes, onChange = { minutes = it })
+        TimeSlider(lt.stillhome.core.SocialTimer.options(pkg), minutes, onChange = { minutes = it })
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Btn("Open for $minutes min") {
@@ -211,7 +214,7 @@ private fun LockPage(target: String, pkg: String, cat: String, why: String, unti
             T(displayName(ctx, target), 26.sp, White)
             T(why, 18.sp, Bright)
             val ms = until - now
-            T(when { until == Long.MAX_VALUE -> "Always blocked"; ms > 3600_000 -> "${fmtDur(ms)} left"; else -> "${fmtMmSs(ms)} left" }, 40.sp, White)
+            if (!lt.stillhome.core.SocialTimer.hidesTimeLeft(why)) T(when { until == Long.MAX_VALUE -> "Always blocked"; ms > 3600_000 -> "${fmtDur(ms)} left"; else -> "${fmtMmSs(ms)} left" }, 40.sp, White)
             Spacer(Modifier.height(20.dp))
             Btn("Home") { home() }
         }

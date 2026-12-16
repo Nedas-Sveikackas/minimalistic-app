@@ -152,7 +152,7 @@ object Guard {
         BlockHours.blockedNow(lt.stillhome.App.app, pkg, now)?.let { return Decision.Locked(it.first, it.second) }
         // Social media cooldown covers the app's website too (instagram.com in Chrome).
         if (target.startsWith("chrome:")) cooldownKey(target).takeIf { it != target && SocialTimer.applies(it) }
-            ?.let { SocialTimer.cooldown(now)?.let { u -> return Decision.Locked("Social media cooldown", u) } }
+            ?.let { SocialTimer.cooldown(now)?.let { u -> return Decision.Locked(SocialTimer.COOLDOWN_WHY, u) } }
         // App groups and cooldowns hold even with the blocker switched off (a pass, e.g. to uninstall, still goes first).
         if (paused() && !passActive(pkg, now)) Groups.blockedNow(lt.stillhome.App.app, pkg, now)?.let { return Decision.Locked(it.first, it.second) }
         if (paused()) return appCooldownUntil(target, now)?.let { Decision.Locked("Cooldown", it) } ?: Decision.Allow

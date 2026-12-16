@@ -467,7 +467,7 @@ class GuardA11yService : AccessibilityService() {
         Guard.appCooldownUntil(target)?.let { enforce(Decision.Locked("Cooldown", it), target, pkg, screen?.cat ?: Cats.of(pkg)); return }
         // social cooldown covers the app's website too (instagram.com in Chrome)
         if (target.startsWith("chrome:")) Guard.cooldownKey(target).takeIf { it != target && lt.stillhome.core.SocialTimer.applies(it) }
-            ?.let { lt.stillhome.core.SocialTimer.cooldown()?.let { u -> enforce(Decision.Locked("Social media cooldown", u), target, pkg, screen?.cat ?: Cats.of(pkg)); return } }
+            ?.let { lt.stillhome.core.SocialTimer.cooldown()?.let { u -> enforce(Decision.Locked(lt.stillhome.core.SocialTimer.COOLDOWN_WHY, u), target, pkg, screen?.cat ?: Cats.of(pkg)); return } }
         leaveGated()
     }
 
@@ -596,10 +596,14 @@ class GuardA11yService : AccessibilityService() {
      */
     private fun socialTimer(pkg: String): Boolean {
         val st = lt.stillhome.core.SocialTimer
-        if (!st.applies(pkg)) return false
         val now = Clock.now()
+        // mornings hold whatever the switch says (for Instagram / Snapchat this is only reached on reels)
+        st.morning(pkg, now)?.let { until ->
+            if (lt.stillhome.core.Groups.blockedNow(this, pkg, now) != null) return false
+            enforce(Decision.Locked("Social media opens at ${if (Clock.dayOfWeek(now).value >= 6) "12:00" else "8:00"}", until), pkg, pkg, Cats.of(pkg)); return true }
+        if (!st.applies(pkg)) return false
         if (lt.stillhome.core.Groups.blockedNow(this, pkg, now) != null || (!Guard.paused() && Guard.focusActive(now))) return false   // their lock shows instead
-        st.cooldown(now)?.let { until -> enforce(Decision.Locked("Social media cooldown", until), pkg, pkg, Cats.of(pkg)); return true }
+        st.cooldown(pkg, now)?.let { until -> enforce(Decision.Locked(st.why(pkg), until), pkg, pkg, Cats.of(pkg)); return true }
         val end = st.endsAt(pkg)
         if (end > now) {   // still has time (GuardService ends it; this is the backup)
             main.removeCallbacks(timerEnd); main.postDelayed(timerEnd, end - now + 1500)
@@ -803,7 +807,7 @@ class GuardA11yService : AccessibilityService() {
         // blocked hours close ANY non-allowed PiP (even with the guard paused, like the rest of blocked hours)
         if (pkg == Cats.CHROME) { if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null && !chromePipLocked()) return }
         else if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null &&
-            !(lt.stillhome.core.SocialTimer.applies(pkg) && lt.stillhome.core.SocialTimer.cooldown() != null)) {
+            !(lt.stillhome.core.SocialTimer.applies(pkg) && lt.stillhome.core.SocialTimer.cooldown(pkg) != null)) {
             if (Guard.paused()) return
             if (!Cats.gatedAtLaunch(this, pkg)) return   // reels-only / chats-free apps keep their PiP
             val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
