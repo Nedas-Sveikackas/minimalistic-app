@@ -355,12 +355,13 @@ class SettingsActivity : BlackActivity() {
         SetGroup {
             Box(Modifier.padding(horizontal = 16.dp)) {
                 ToggleRow("Session Limits", on = on, onToggle = {
+                    if (on && lt.stillhome.core.SocialTimer.cooldown() != null) { toast("Wait for the 10 min cooldown to end"); return@ToggleRow }
                     on = !on; lt.stillhome.core.SocialTimer.setOn(on); GuardA11yService.instance?.recheck()
                 })
             }
         }
         // footer under the group, like iOS settings
-        T("Choose how long before a social app opens. It closes when time is up.", 13.sp, Dim,
+        T("Pick how long a social app opens for. When time is up it closes and all social apps lock for 10 min.", 13.sp, Dim,
             Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
     }
 
@@ -508,8 +509,15 @@ class SettingsActivity : BlackActivity() {
             ws.isEmpty() -> "No periods yet"
             else -> "All periods are off"
         }
+        // a loosening change waits; show it here too, not only in a toast
+        var tick by remember { mutableIntStateOf(0) }
+        LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+        val wait = tick.let { pendingMark(bh.OFF).ifEmpty { pendingMark(bh.KEY) } }
         Box(Modifier.fillMaxWidth().padding(top = 84.dp, bottom = 64.dp), contentAlignment = Alignment.Center) {
-            T(status, 26.sp, if (until != null) Red else White) }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                T(status, 26.sp, if (until != null) Red else White)
+                if (wait.isNotEmpty()) T("change waiting · $wait", 15.sp, Dim)
+            } }
         // Cards reach closer to the screen edge than the page padding, like the alarm app (12dp a side).
         Column(Modifier.fillMaxWidth().layout { m, c ->
             val extra = 16.dp.roundToPx(); val w = c.maxWidth + extra

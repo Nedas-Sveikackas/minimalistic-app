@@ -47,7 +47,8 @@ import lt.stillhome.data.Store
 /** "⏳ answer in 43:10" / "⏳ waiting for your answer" for a key with a pending change, else "". */
 internal fun pendingMark(key: String): String = Rules.pendingFor(key)?.let {
     val left = Rules.leftMs(it)
-    if (left <= 0) "⏳ waiting for your answer" else "⏳ you can answer in ${fmtMmSs(left)}"
+    if (Rules.autoApplies(key)) (if (left <= 0) "⏳ unblocking now" else "⏳ unblocks in ${fmtMmSs(left)}")
+    else if (left <= 0) "⏳ waiting for your answer" else "⏳ you can answer in ${fmtMmSs(left)}"
 } ?: ""
 
 /** Top of Settings: the one pending change with Apply (only once the hour is over) and Cancel. */
@@ -62,9 +63,14 @@ internal fun PendingBanner(onMessage: (String) -> Unit = {}) {
         Inner {
             T("Waiting change", 13.sp, Dim)
             T(c.description, 17.sp, White)
-            T(if (due) "Waiting for your answer" else "You can answer in ${fmtMmSs(Rules.leftMs(c, now))}", 14.sp, Dim)
+            val auto = Rules.autoApplies(c.key)   // app groups apply by themselves after 20 min
+            T(when {
+                auto -> if (due) "Unblocking now" else "Unblocks by itself in ${fmtMmSs(Rules.leftMs(c, now))}"
+                due -> "Waiting for your answer"
+                else -> "You can answer in ${fmtMmSs(Rules.leftMs(c, now))}"
+            }, 14.sp, Dim)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MainBtn("Apply", enabled = due) { onMessage(if (Rules.apply(c.id)) "Applied" else "Not yet") }
+                if (!auto) MainBtn("Apply", enabled = due) { onMessage(if (Rules.apply(c.id)) "Applied" else "Not yet") }
                 MainBtn("Cancel", primary = false) { Rules.cancel(c.id); onMessage("Cancelled") }
             }
         }

@@ -88,11 +88,12 @@ class GuardA11yService : AccessibilityService() {
         when (e.eventType) {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> { checkPip(); return }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                if (e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && pkg == Detectors.IG) igPagerScroll(e)
                 // Content changes only matter inside scoped apps (gated, Chrome, lockdown targets). Throttled for battery:
                 // the cheap time check runs first, so a fast scroll costs ~2 checks a second, not one per event.
                 val t = SystemClock.uptimeMillis()
                 if (t - lastContentCheck < 400) return
-                if (!inScope(pkg) && lt.stillhome.core.Groups.all().none { it.on && it.has(pkg) } &&
+                if (!inScope(pkg) && pkg !in lt.stillhome.core.Strict.textWatched && lt.stillhome.core.Groups.all().none { it.on && it.has(pkg) } &&
                     !(lt.stillhome.core.Essay.due() && !essayAllowed(pkg)) &&
                     lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) return
                 lastContentCheck = t   // only an in-scope event uses the slot, so other apps can't starve it
@@ -290,6 +291,7 @@ class GuardA11yService : AccessibilityService() {
         if (cls != null && (lt.stillhome.core.Essay.due() || lt.stillhome.core.BlockHours.until() != null)) main.postDelayed({ recheck() }, 700)
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg
+        noteFront(pkg)
         settingsPassCheck(pkg)
         grantPassCheck(pkg)
         noteLockClass(pkg, eventPkg, cls)
@@ -334,11 +336,14 @@ class GuardA11yService : AccessibilityService() {
         }
 
         if (lockdown(pkg, eventPkg, cls, root)) return
+        if (strict(pkg, root)) return
 
         // ---- blocked hours: everything but the picked essential apps (calls, keyboards, system always work) ----
         if (pkg !in imes && pkg !in launchers && !callHere(pkg))   // BlockHours.exempt covers system / messages / clock
             lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
-        if (pkg !in imes && pkg !in launchers && socialTimer(pkg)) return
+        if (discord(pkg)) return
+        // Instagram / Snapchat in chats-free mode: the minutes picker only comes on their reels (below), chats stay free
+        if (pkg !in imes && pkg !in launchers && !Detectors.chatsFree(pkg) && socialTimer(pkg)) return
 
         // ---- app groups: blocked always / in their time periods, any app (not just gated ones) ----
         // (system Settings counts like any app here, unless we opened it ourselves)
@@ -372,6 +377,7 @@ class GuardA11yService : AccessibilityService() {
             }
             Kind.FREE -> {
                 unknownSince = 0
+                if (pkg == Detectors.IG && snap != null) { igThread = Detectors.igDmThread(snap); dmReelAt = 0 }
                 if (pkg == Cats.CHROME) { leaveGated(); return }    // a normal website
                 setFg(Fg(pkg, target, cat, screen))
             }
@@ -385,6 +391,9 @@ class GuardA11yService : AccessibilityService() {
                         return
                     }
                 } else unknownSince = 0
+                if (pkg == Detectors.IG && screen.name == "Reels" && dmReel(snap)) { setFg(Fg(pkg, target, cat, screen)); return }
+                if (toChats(pkg, root)) return
+                if (Detectors.chatsFree(pkg) && socialTimer(pkg)) return   // reels / Spotlight: picker or cooldown
                 val d = Guard.decide(target, pkg, cat).let {
                     // picked minutes on the social timer = already asked: no second (reason) prompt
                     if (it is Decision.Gate && lt.stillhome.core.SocialTimer.applies(pkg) && lt.stillhome.core.SocialTimer.running(pkg)) Decision.Allow else it
@@ -402,7 +411,7 @@ class GuardA11yService : AccessibilityService() {
     private fun lockdown(pkg: String, eventPkg: String, cls: String?, root: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
         if (pkg !in Lockdown.packages) return false
         val snap = root?.let { Snapshot(it) }
-        if (Guard.timeLocked() && Lockdown.timePage(pkg, if (pkg == eventPkg) cls ?: lockClass else lockClass, snap)) {
+        if (Guard.timeLocked() && !Clock.behind() && Lockdown.timePage(pkg, if (pkg == eventPkg) cls ?: lockClass else lockClass, snap)) {
             performGlobalAction(GLOBAL_ACTION_HOME)
             Guard.log("lockdown", "$pkg: date & time locked")
             toast("Locked: the clock can't change during Downtime or a cooldown")
@@ -426,32 +435,167 @@ class GuardA11yService : AccessibilityService() {
         if (lt.stillhome.core.BlockHours.until() != null && eventPkg != "com.android.systemui") main.postDelayed({ recheck() }, 700)
         val root = rootInActiveWindow
         val pkg = root?.packageName?.toString() ?: eventPkg
+        noteFront(pkg)
         if (pkg == packageName) { leaveGated(); return }
         noteLockClass(pkg, eventPkg, cls)
         if (lockdown(pkg, eventPkg, cls, root)) return
+        if (strict(pkg, root)) return
         if (!pkg.contains("inputmethod") && pkg !in imes && pkg !in launchers && !callHere(pkg))
             lt.stillhome.core.BlockHours.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
-        if (socialTimer(pkg)) return
+        // app groups hold with the blocker off too, else the 20 min wait to unblock one is one tap on the tile
+        if ((pkg !in Lockdown.packages || gatableSettings(pkg)) && pkg !in imes && pkg !in launchers && !pkg.contains("inputmethod") && !callHere(pkg))
+            lt.stillhome.core.Groups.blockedNow(this, pkg)?.let { (why, until) -> enforce(Decision.Locked(why, until), pkg, pkg, Cats.of(pkg)); return }
+        if (discord(pkg)) return
+        if (!Detectors.chatsFree(pkg) && socialTimer(pkg)) return
         if (!inScope(pkg)) { leaveGated(); return }
-        val screen = root?.let { Detectors.classify(pkg, Snapshot(it)) }
-        if (screen?.kind == Kind.FREE) { leaveGated(); return }
+        val snap = root?.let { Snapshot(it) }
+        val screen = snap?.let { Detectors.classify(pkg, it) }
+        if (screen?.kind == Kind.FREE) {
+            if (pkg == Detectors.IG) { igThread = Detectors.igDmThread(snap); dmReelAt = 0 }
+            leaveGated(); return
+        }
+        if (pkg == Detectors.IG && screen?.name == "Reels" && dmReel(snap)) { leaveGated(); return }
+        // cold start: no window yet, so nothing says it's reels. Look again instead of asking for minutes.
+        if (Detectors.chatsFree(pkg) && screen == null) { main.postDelayed({ recheck() }, 800); return }
+        if (toChats(pkg, root)) return
+        if (Detectors.chatsFree(pkg) && socialTimer(pkg)) return
         val target = screen?.target ?: pkg
         Guard.appCooldownUntil(target)?.let { enforce(Decision.Locked("Cooldown", it), target, pkg, screen?.cat ?: Cats.of(pkg)); return }
+        // social cooldown covers the app's website too (instagram.com in Chrome)
+        if (target.startsWith("chrome:")) Guard.cooldownKey(target).takeIf { it != target && lt.stillhome.core.SocialTimer.applies(it) }
+            ?.let { lt.stillhome.core.SocialTimer.cooldown()?.let { u -> enforce(Decision.Locked("Social media cooldown", u), target, pkg, screen?.cat ?: Cats.of(pkg)); return } }
         leaveGated()
     }
+
+    // ---------- a reel a friend sent in DMs: that one reel, no scrolling on ----------
+    private var igThread = false      // last Instagram screen was a DM chat
+    private var dmReelAt = 0L         // uptime the sent reel opened, 0 = none
+    private var igScrollAt = 0L
+    private var dmReelIndex = -1      // the reel pager's item when the sent reel opened
+
+    /**
+     * Only the reel pager moving to another item counts as a swipe: a full-height vertical scroll that changes
+     * the pager's item. The comments sheet or a caption opening scroll too, but by less or in another list.
+     */
+    private fun igPagerScroll(e: AccessibilityEvent) {
+        if (dmReelAt == 0L) return
+        val h = resources.displayMetrics.heightPixels
+        val dy = if (android.os.Build.VERSION.SDK_INT >= 28) kotlin.math.abs(e.scrollDeltaY) else h
+        if (dy < h * 0.4) return
+        val idx = e.fromIndex
+        if (dmReelIndex == -1) { dmReelIndex = idx; return }   // first full-height move: the pager settling on the sent reel
+        if (idx >= 0 && idx != dmReelIndex) igScrollAt = SystemClock.uptimeMillis()
+    }
+
+    /** True = this reel is the one opened from a chat: let it play. Scrolling to the next one = Back to the chat. */
+    private fun dmReel(snap: Snapshot?): Boolean {
+        val t = SystemClock.uptimeMillis()
+        if (dmReelAt == 0L) {
+            if (!igThread) return false
+            dmReelAt = t; igThread = false; dmReelIndex = -1; igScrollAt = 0
+            return true
+        }
+        // swiping on from a sent reel lands on Instagram's "Suggested" reels: that's scrolling on your own
+        if (snap?.has("suggested_title") == true) { dmReelAt = 0; igScrollAt = 0; kickBack("Only the reels they send you"); return true }
+        // the opening animation scrolls too: only a scroll 1.5 s after opening counts as a swipe
+        if (igScrollAt > dmReelAt + 1500) { dmReelAt = 0; igScrollAt = 0; kickBack("Only the reels they send you"); return true }
+        return true
+    }
+
+    // ---------- hard rules (Strict): hold with the blocker off too ----------
+    private var strictBackAt = 0L
+    private var strictBacks = 0
+
+    /** TikTok / other browsers locked, adult filter, Chrome incognito, Discord 5 min. True = handled. */
+    private fun strict(pkg: String, root: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+        val st = lt.stillhome.core.Strict
+        if (pkg in imes || pkg in launchers) return false
+        st.blockedApp(this, pkg)?.let { why -> enforce(Decision.Locked(why, Long.MAX_VALUE), pkg, pkg, Cats.of(pkg)); return true }
+        // Discord's 10 min break is a full lock: show it before the text filter starts pressing Back.
+        if (pkg == st.DISCORD && !callHere(pkg)) {
+            val now = Clock.now()
+            if (st.discordDue(now)) st.discordExpire(now)
+            st.discordCooldown(now)?.let { enforce(Decision.Locked("Discord: 10 min break", it), pkg, pkg, Cats.of(pkg)); return true }
+        }
+        val snap = if (pkg == Cats.CHROME || pkg in st.textWatched) root?.let { Snapshot(it) } else null
+        if (snap != null) {
+            val why = when {
+                pkg == Cats.CHROME && chromeIncognito(snap) -> "Incognito is blocked"
+                pkg == Cats.CHROME -> snap.urlBar?.let { st.urlBlocked(it) }
+                callHere(pkg) -> null
+                else -> chatHit(pkg, snap)?.let { "Blocked content" }
+            }
+            if (why != null) { kickBack(why); return true }
+        }
+        return false
+    }
+
+    /** Discord 5 min, then 10 min locked. Runs after blocked hours, so a blocked Discord doesn't burn the 5 min. */
+    private fun discord(pkg: String): Boolean {
+        val st = lt.stillhome.core.Strict
+        if (pkg == st.DISCORD && !callHere(pkg)) {
+            val now = Clock.now()
+            if (st.discordDue(now)) st.discordExpire(now)
+            st.discordCooldown(now)?.let { enforce(Decision.Locked("Discord: 10 min break", it), pkg, pkg, Cats.of(pkg)); return true }
+            val fresh = st.discordEnds() <= now
+            st.discordOpen(now)?.let { end ->
+                if (fresh) toast("Discord: 5 min")
+                main.removeCallbacks(discordEnd); main.postDelayed(discordEnd, end - now + 1500)
+            }
+        }
+        return false
+    }
+    private val discordEnd = Runnable { recheck() }
+
+    /**
+     * Back out of a bad screen; still there after the back animation (1.2 s) -> another Back, after 4 -> Home.
+     * Back keeps you in the app (Chrome's last page, Discord's channel list) when it can.
+     */
+    // chat apps: one Back per hit, then that same text is left alone for 10 min (one message can't lock the chat)
+    private val chatHits = HashMap<String, Long>()
+
+    /** The first filtered text on a chat screen that wasn't already kicked for. Channel names (starting with "#") don't count. */
+    private fun chatHit(pkg: String, snap: Snapshot): String? {
+        val st = lt.stillhome.core.Strict
+        val now = SystemClock.uptimeMillis()
+        chatHits.entries.removeAll { now - it.value > 10 * 60_000L }
+        val hit = (snap.texts.map { it.first } + snap.descs).firstOrNull { t ->
+            !t.trimStart().startsWith("#") && st.strongText(t) && "$pkg|$t" !in chatHits } ?: return null
+        chatHits["$pkg|$hit"] = now
+        return hit
+    }
+
+    private fun kickBack(why: String) {
+        val t = SystemClock.uptimeMillis()
+        if (t - strictBackAt < 1200) return
+        // A lock screen just went up (or something else is in front): Back would close it, not the bad screen.
+        if (t - lastEnforce < 2500 || rootInActiveWindow?.packageName?.toString() == packageName) return
+        strictBacks = if (t - strictBackAt < 6000) strictBacks + 1 else 1
+        strictBackAt = t
+        leaveGated()
+        if (strictBacks > 4) { performGlobalAction(GLOBAL_ACTION_HOME); strictBacks = 0 } else performGlobalAction(GLOBAL_ACTION_BACK)
+        toast(why)
+        Guard.log("strict", why)
+        main.postDelayed({ recheck() }, 1300)
+    }
+
+    /** Chrome incognito: its new tab page says so, and the toolbar marks it. */
+    private fun chromeIncognito(s: Snapshot) = s.has(*lt.stillhome.detect.Detectors.chromeIncognitoIds) ||
+        (s.texts.map { it.first } + s.descs).any { t -> lt.stillhome.detect.Detectors.chromeIncognitoText.any { t.startsWith(it, ignoreCase = true) } }
 
     /** Backup for the service ticker: look at the front app the moment a picked time runs out. */
     private val timerEnd = Runnable { recheck() }
 
     /**
      * Social media timer (its own switch). No time picked -> home + "how many minutes?".
-     * Time ran out -> app closed + 3 min cooldown for every Social app, then the picker again.
+     * Time ran out -> app closed + 10 min cooldown for every Social app, then the picker again.
      */
     private fun socialTimer(pkg: String): Boolean {
         val st = lt.stillhome.core.SocialTimer
         if (!st.applies(pkg)) return false
         val now = Clock.now()
-        if (!Guard.paused() && (Guard.focusActive(now) || lt.stillhome.core.Groups.blockedNow(this, pkg, now) != null)) return false   // their lock shows instead
+        if (lt.stillhome.core.Groups.blockedNow(this, pkg, now) != null || (!Guard.paused() && Guard.focusActive(now))) return false   // their lock shows instead
+        st.cooldown(now)?.let { until -> enforce(Decision.Locked("Social media cooldown", until), pkg, pkg, Cats.of(pkg)); return true }
         val end = st.endsAt(pkg)
         if (end > now) {   // still has time (GuardService ends it; this is the backup)
             main.removeCallbacks(timerEnd); main.postDelayed(timerEnd, end - now + 1500)
@@ -460,7 +604,6 @@ class GuardA11yService : AccessibilityService() {
         if (end > 0) {     // ran out and the ticker hasn't handled it yet
             st.expire(pkg, now); timeUpInFront(pkg); return true
         }
-        st.cooldown(now)?.let { until -> enforce(Decision.Locked("Social media cooldown", until), pkg, pkg, Cats.of(pkg)); return true }
         val t = SystemClock.uptimeMillis()
         if (pkg == lastEnforceTarget && t - lastEnforce < 1500) return true
         lastEnforce = t; lastEnforceTarget = pkg
@@ -471,7 +614,16 @@ class GuardA11yService : AccessibilityService() {
 
     /** Called by GuardService the second a social timer runs out (the timer is already expired). */
     fun socialTimeUp(pkg: String) = main.post {
-        if (frontPkg() == pkg) timeUpInFront(pkg) else closeInBackground(pkg)
+        if (frontPkg() != pkg) closeInBackground(pkg)
+        // in chats (reels-only apps): stay; the next reel hits the cooldown
+        else if (!(Detectors.chatsFree(pkg) && rootInActiveWindow?.let { Detectors.classify(pkg, Snapshot(it)) }?.kind == Kind.FREE)) timeUpInFront(pkg)
+    }
+
+    /** Discord's 5 min ran out (GuardService): out of Discord now, unless a call is going on. */
+    fun discordTimeUp() = main.post {
+        val d = lt.stillhome.core.Strict.DISCORD
+        if (frontPkg() != d) lt.stillhome.core.Strict.discordExpire()
+        else if (!callHere(d)) recheck()
     }
 
     /** In front: fade to the "touch grass" line, then home; the app is closed once it's behind us. */
@@ -514,6 +666,37 @@ class GuardA11yService : AccessibilityService() {
         }
     }
 
+    private var frontPkgSeen = ""
+    private fun noteFront(pkg: String) {
+        if (pkg == frontPkgSeen || pkg == "com.android.systemui" || pkg in imes) return
+        frontPkgSeen = pkg; if (pkg in Detectors.withDetector) igFrontAt = SystemClock.uptimeMillis()
+    }
+    private var igFrontAt = 0L
+    private var igChatsClickAt = 0L
+    /** Instagram just opened on its feed or Reels, no timer running: go to the DMs, no picker. */
+    private fun toChats(pkg: String, root: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+        if (pkg !in Detectors.withDetector || !Detectors.chatsFree(pkg)) return false
+        val now = SystemClock.uptimeMillis()
+        if (now - igChatsClickAt < 2000) return true   // the chats are still loading: the reels are just behind them
+        if (now - igFrontAt > 4000 || lt.stillhome.core.SocialTimer.running(pkg)) return false
+        val tab = (if (pkg == Detectors.IG) root?.findAccessibilityNodeInfosByViewId("${Detectors.IG}:id/direct_tab")?.firstOrNull()
+                   else snapChatTab(root)) ?: return false
+        igFrontAt = 0
+        var n: android.view.accessibility.AccessibilityNodeInfo? = tab
+        while (n != null && !n.isClickable) n = n.parent
+        if (n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) != true) return false
+        igChatsClickAt = now
+        main.postDelayed({ recheck() }, 2100)
+        return true
+    }
+    /** Snapchat's bottom bar has no view ids: the chat icon is the one left of "Camera". */
+    private fun snapChatTab(root: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+        val cam = root?.findAccessibilityNodeInfosByText("Camera")?.firstOrNull { it.contentDescription?.toString() == "Camera" } ?: return null
+        val p = cam.parent ?: return null
+        val i = (0 until p.childCount).firstOrNull { p.getChild(it) == cam } ?: return null
+        return if (i > 0) p.getChild(i - 1) else null
+    }
+
     private fun setFg(f: Fg) {
         val first = fg?.pkg != f.pkg
         fg = f
@@ -535,6 +718,8 @@ class GuardA11yService : AccessibilityService() {
         if (d is Decision.Locked) i.putExtra("mode", "lock").putExtra("why", d.why).putExtra("until", d.until)
         else i.putExtra("mode", "gate")
         goHomeThen(i)
+        // Slow starters (Discord) can finish opening on top of the lock: look again once the 1.5 s dedupe is over.
+        main.postDelayed({ recheck() }, 1700)
     }
 
     /** Called by GuardService when a session ends while its app is in front. */
@@ -576,7 +761,8 @@ class GuardA11yService : AccessibilityService() {
         if (pkg == null) return
         // blocked hours close ANY non-allowed PiP (even with the guard paused, like the rest of blocked hours)
         if (pkg == Cats.CHROME) { if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null && !chromePipLocked()) return }
-        else if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null) {
+        else if (lt.stillhome.core.BlockHours.blockedNow(this, pkg) == null &&
+            !(lt.stillhome.core.SocialTimer.applies(pkg) && lt.stillhome.core.SocialTimer.cooldown() != null)) {
             if (Guard.paused()) return
             if (!Cats.gatedAtLaunch(this, pkg)) return   // reels-only / chats-free apps keep their PiP
             val allowed = Guard.openSessions().any { it.pkg == pkg && Clock.now() < it.plannedEnd } && !Guard.focusActive()
@@ -594,7 +780,6 @@ class GuardA11yService : AccessibilityService() {
      */
     private fun chromePipLocked(): Boolean {
         val now = Clock.now()
-        if (Guard.openSessions().any { it.target.startsWith("chrome:") && now < it.plannedEnd }) return false
         val sites = lt.stillhome.App.db.dao().sessionsSince(now - 24 * 3600_000L)
             .map { it.target }.filter { it.startsWith("chrome:") }.distinct()
         val social = lt.stillhome.core.SocialTimer.cooldown(now) != null

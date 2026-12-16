@@ -144,17 +144,19 @@ class GuardService : Service() {
         wasLocked = locked
 
         // social media timer ran out (own switch, works with the blocker off too): close the app,
-        // in front or in the background, and start the 3 min cooldown
+        // in front or in the background, and start the 10 min cooldown
         for (pkg in lt.stillhome.core.SocialTimer.due(now)) {
             lt.stillhome.core.SocialTimer.expire(pkg, now)
             GuardA11yService.instance?.socialTimeUp(pkg)
             notifyStatus()
         }
+        // Discord's 5 min (Strict, holds with the blocker off): out of it unless on a call
+        if (lt.stillhome.core.Strict.discordDue(now)) GuardA11yService.instance?.discordTimeUp()
 
         if (Guard.paused()) {   // master switch off: only keep counting screen time
             if (screenOn) screenBuf++
             if (now - lastFlush >= 30_000) { lastFlush = now; flush() }
-            if (now - lastMinute >= 60_000) { lastMinute = now; notifyStatus(); Geo.poll(this); weeklyReview(now); GuardA11yService.instance?.recheck() }
+            if (now - lastMinute >= 60_000) { lastMinute = now; lt.stillhome.core.Strict.enforceDns(this); notifyStatus(); Geo.poll(this); weeklyReview(now); GuardA11yService.instance?.recheck() }
             return
         }
 
@@ -196,7 +198,8 @@ class GuardService : Service() {
     }
 
     private fun minute(now: Long) {
-        Pending.remindDue(this)   // safety net for the "still want it?" alarm (never auto-applies)
+        if (lt.stillhome.core.Strict.enforceDns(this)) Guard.log("strict", "Filter DNS put back on")
+        Pending.remindDue(this)   // safety net for the "still want it?" alarm (group unblocks apply themselves here)
         GuardA11yService.instance?.recheck()   // a group's blocked time may have just started for the app in front
         notifyStatus()
         Geo.poll(this)   // store card fallback, self-limited to every 3 min
@@ -310,7 +313,7 @@ class GuardService : Service() {
                 .setUsesChronometer(true).setChronometerCountDown(true).setWhen(session.plannedEnd).setShowWhen(true)
         } else {
             // same number as the home card (usage events); own counter only without usage access
-            val today = lt.stillhome.core.ScreenTime.compute(this, Clock.date())?.total
+            val today = usageToday()
                 ?: (App.db.dao().screenSince(Clock.day()).sumOf { it.seconds } * 1000 + screenBuf * 1000)
             val target = Store.int("targetMin", 120)
             var line = "${fmtDur(today)} today (goal ${fmtDur(target * 60_000L)})"
@@ -335,6 +338,19 @@ class GuardService : Service() {
         }
         actions.forEach { b.addAction(it) }
         return b.build()
+    }
+
+    // Usage events replay a whole day: done off the main thread (the launcher shares it), shown on the next update.
+    @Volatile private var usageMs: Long? = null
+    @Volatile private var usageDay = ""
+    @Volatile private var usageAt = 0L
+    private fun usageToday(): Long? {
+        val day = Clock.day()
+        if (android.os.SystemClock.elapsedRealtime() - usageAt > 50_000 || usageDay != day) {
+            usageAt = android.os.SystemClock.elapsedRealtime()
+            Thread { lt.stillhome.core.ScreenTime.compute(this, Clock.date())?.total.let { usageMs = it; usageDay = day } }.start()
+        }
+        return if (usageDay == day) usageMs else null
     }
 
     private fun alert(title: String, text: String, open: Intent?) =

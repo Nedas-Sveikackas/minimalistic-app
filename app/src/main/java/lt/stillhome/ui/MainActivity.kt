@@ -174,7 +174,7 @@ fun android.content.Context.openApp(pkg: String) {
             .putExtra("cat", Cats.of(pkg)).putExtra("mode", "lock").putExtra("why", why).putExtra("until", until))); return
     }
     lt.stillhome.core.Groups.blockedNow(this, pkg)?.let { (why, until) ->
-        if (!Guard.paused()) { startActivity(newTask(Intent(this, GateActivity::class.java).putExtra("target", pkg).putExtra("pkg", pkg)
+        if (!Guard.passActive(pkg)) { startActivity(newTask(Intent(this, GateActivity::class.java).putExtra("target", pkg).putExtra("pkg", pkg)
             .putExtra("cat", Cats.of(pkg)).putExtra("mode", "lock").putExtra("why", why).putExtra("until", until))); return }
     }
     if (Cats.gatedAtLaunch(this, pkg)) {

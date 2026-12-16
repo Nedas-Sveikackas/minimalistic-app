@@ -184,8 +184,15 @@ object Rules {
         return false
     }
 
-    /** Downtime edits wait 15 min, everything else the hour. */
-    fun delayFor(key: String) = if (key == BlockHours.KEY || key == BlockHours.OFF) BlockHours.WAIT else DELAY
+    /** Downtime edits wait 15 min, blocked app groups 20 min, everything else the hour. */
+    fun delayFor(key: String) = when {
+        key == BlockHours.KEY || key == BlockHours.OFF -> BlockHours.WAIT
+        key.startsWith("group.") -> GROUP_WAIT
+        else -> DELAY
+    }
+    /** Unblocking an app group waits 20 min, then applies by itself, no "still want it?". */
+    const val GROUP_WAIT = 20 * 60_000L
+    fun autoApplies(key: String) = key.startsWith("group.")
 
     /** Would [change] leave this as the pending change (instead of applying it now)? Same value = no. */
     fun wouldWait(key: String, value: String?): Boolean {

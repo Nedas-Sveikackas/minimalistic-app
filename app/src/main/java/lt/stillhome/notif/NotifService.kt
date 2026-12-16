@@ -22,6 +22,10 @@ import lt.stillhome.detect.Detectors
  * channel, keeping the original tap intent and inline-reply actions.
  */
 class NotifService : NotificationListenerService() {
+    private fun isIncognito(n: Notification): Boolean {
+        val t = "${n.channelId} ${n.extras.getCharSequence(Notification.EXTRA_TITLE)} ${n.extras.getCharSequence(Notification.EXTRA_TEXT)}"
+        return t.contains("incognito", ignoreCase = true) || t.contains("inkognito", ignoreCase = true)
+    }
     private val lastText = HashMap<String, Int>()   // de-duplicate re-posts per original key (when + text)
 
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
@@ -29,13 +33,25 @@ class NotifService : NotificationListenerService() {
         // never show "sent you a Snap / TikTok / reel" (always, even with the guard off)
         if (Notifs.isContentShare(pkg, sbn.notification.extras)) { cancelNotification(sbn.key); return }
         if (pkg == packageName) return
+        // wifi can't reach the filter DNS (sign-in page, or it's blocked there): give that wifi 10 min without it
+        sbn.notification.extras.let { x ->
+            if (lt.stillhome.core.Strict.dnsTrouble(pkg, x.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "",
+                    x.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: "")) lt.stillhome.core.Strict.pauseDns(this)
+        }
+        // Chrome's "Close all incognito tabs" notification: tap it, incognito is blocked everywhere
+        if (pkg == lt.stillhome.core.Cats.CHROME && isIncognito(sbn.notification)) {
+            try { sbn.notification.contentIntent?.send() } catch (_: Exception) {}
+            return
+        }
         val n = sbn.notification
         if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY) != 0) return
         val r = Ranking(); rankingMap.getRanking(sbn.key, r)
         val channel = r.channel
         // guard off: no filtering, but channels we muted still need their sound back
         if (Guard.paused()) {
-            if (!Notifs.isSystem(this, pkg) && muted(channel)) content(n.extras).let { (t, x, self) -> repost(sbn, Apps.label(this, pkg), t, x, self) }
+            if (!Notifs.isSystem(this, pkg) && muted(channel)) content(n.extras).let { (t, x, self) ->
+                val ch = channel?.id ?: n.channelId ?: "default"
+                if (Notifs.kind(pkg, ch, channel?.name?.toString() ?: "", t, x) == PING) repost(sbn, Apps.label(this, pkg), t, x, self) }
             return
         }
         if (Notifs.isSystem(this, pkg)) return

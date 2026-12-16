@@ -94,9 +94,13 @@ object Pending {
     }
 
     /** Alarm + minute tick: post the reminder once the hour is over, once per change. */
-    fun remindDue(ctx: Context) {
+    @Synchronized fun remindDue(ctx: Context) {
         val now = Clock.now()
-        App.db.dao().pending().filter { Rules.isDue(it, now) && Store.get("pendingNotified.${it.id}") == null }.forEach { post(ctx, it) }
+        App.db.dao().pending().filter { Rules.isDue(it, now) }.forEach {
+            // app groups: the 20 min are the whole price, the change applies itself
+            if (Rules.autoApplies(it.key)) { if (Rules.apply(it.id, durable = true)) Guard.log("rules", "Applied: ${it.description}") }
+            else if (Store.get("pendingNotified.${it.id}") == null) post(ctx, it)
+        }
     }
 
     /**
@@ -106,7 +110,7 @@ object Pending {
     fun restore(ctx: Context) {
         val now = Clock.now()
         App.db.dao().pending().forEach {
-            if (Rules.isDue(it, now)) post(ctx, it)
+            if (Rules.isDue(it, now)) { if (Rules.autoApplies(it.key)) Rules.apply(it.id, durable = true) else post(ctx, it) }
             else {
                 // Not due = never really posted: no stale flag may stop the tick from posting it later.
                 Store.set("pendingNotified.${it.id}", null)
@@ -140,7 +144,10 @@ class PendingReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         val id = i.getLongExtra("id", -1)
         when (i.action) {
-            Pending.DUE -> Pending.remindDue(ctx)
+            Pending.DUE -> {   // may apply a group change: durable write, off the main thread
+                val done = goAsync()
+                Thread { try { Pending.remindDue(ctx) } finally { done.finish() } }.start()
+            }
             Pending.APPLY -> {
                 // goAsync + durable write: the value must be on disk before the row says "applied".
                 val done = goAsync()

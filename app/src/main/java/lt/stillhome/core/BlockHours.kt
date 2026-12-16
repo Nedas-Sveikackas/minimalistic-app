@@ -27,7 +27,7 @@ object BlockHours {
     /** Periods switched off (alarm style): kept in the list, never block. */
     const val OFF = "hours.off"
     fun isOn(w: Window) = w.encode() !in Store.list(OFF)
-    fun setOn(w: Window, on: Boolean) { val l = Store.list(OFF) - w.encode(); Store.setList(OFF, if (on) l else l + w.encode()) }
+    fun setOn(w: Window, on: Boolean) { dropWaiting(); val l = Store.list(OFF) - w.encode(); Store.setList(OFF, if (on) l else l + w.encode()) }
     /** Edit in place (keeps its spot in the list). Same as another period = just drop the old one. */
     fun replace(old: Window, new: Window) {
         if (new.days.isEmpty() || new.start == new.end) return
@@ -36,7 +36,10 @@ object BlockHours {
         save(if (new in ws) ws - old + (if (old == new) listOf(new) else emptyList()) else ws.map { if (it == old) new else it })
         setOn(old, true); setOn(new, wasOn)
     }
-    private fun save(ws: List<Window>) = Store.set(KEY, enc(ws))
+    private fun save(ws: List<Window>) { dropWaiting(); Store.set(KEY, enc(ws)) }
+    /** A waiting change holds a whole old list; a direct edit after it would be wiped when it applies. */
+    private fun dropWaiting() = lt.stillhome.App.db.dao().pending().filter { it.key == KEY || it.key == OFF }
+        .forEach { lt.stillhome.service.Pending.drop(lt.stillhome.App.app, it.id) }
     fun enc(ws: List<Window>) = ws.joinToString("\n") { it.encode() }.ifEmpty { null }
 
     /** Would setting [key] ("hours" / "hours.off") to [v] end or shorten the block running now? */

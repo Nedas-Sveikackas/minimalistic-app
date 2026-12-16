@@ -85,7 +85,7 @@ private fun GateRoot(x: Bundle, home: () -> Unit, finish: () -> Unit) {
 private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val name = remember(pkg) { Apps.label(ctx, pkg) }
-    var minutes by remember { mutableIntStateOf(Store.int("socialTimer.last", 10).coerceIn(1, 60)) }
+    var minutes by remember { mutableIntStateOf(1) }   // always starts at 1 min, never remembers the last pick
     BackHandler { home() }
     Page {
         Title(name)
@@ -98,7 +98,6 @@ private fun TimerPage(pkg: String, over: Boolean, home: () -> Unit, finish: () -
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Btn("Open for $minutes min") {
                 lt.stillhome.core.SocialTimer.start(pkg, minutes)
-                Store.set("socialTimer.last", minutes.toString())
                 Apps.launch(ctx, pkg)
                 finish()
             }
@@ -135,9 +134,9 @@ private fun GatePage(target: String, pkg: String, cat: String, home: () -> Unit,
     var reasonCat by remember { mutableStateOf("") }
     var otherCat by remember { mutableStateOf("") }
     var reason by remember { mutableStateOf("") }
-    // One slider, 1 min up to the "longest session" setting (same for every app, max 60). Starts at 5 min.
+    // One slider, 1 min up to the "longest session" setting (same for every app, max 60). Starts at 1 min.
     val top = remember(decision) { (decision.options.maxOrNull() ?: Limits.sessionMax(cat)).coerceIn(1, 60) }
-    var minutes by remember { mutableIntStateOf(5.coerceAtMost(top)) }
+    var minutes by remember { mutableIntStateOf(1) }
     var left by remember { mutableIntStateOf(Store.int("countdown", 10)) }
     LaunchedEffect(target) { while (left > 0) { delay(1000); left-- } }
 
@@ -190,7 +189,8 @@ private fun LockPage(target: String, pkg: String, cat: String, why: String, unti
     LaunchedEffect(until) { while (true) { delay(1000); now = Clock.now() } }
     BackHandler { home() }
     if (now >= until) {   // lock over: apps that are otherwise free just open, gated ones get the normal Gate
-        if (lt.stillhome.core.SocialTimer.applies(pkg)) {   // social cooldown over: ask the minutes again
+        // social cooldown over: ask the minutes again, unless only the app's reels are timed (Snapchat, Instagram chats are free)
+        if (lt.stillhome.core.SocialTimer.applies(pkg) && !lt.stillhome.detect.Detectors.chatsFree(pkg)) {
             TimerPage(pkg, false, home) { (ctx as? android.app.Activity)?.finish() }
             return
         }

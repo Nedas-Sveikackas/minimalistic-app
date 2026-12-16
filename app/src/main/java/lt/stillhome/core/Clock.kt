@@ -43,6 +43,9 @@ object Clock {
     fun rebootBase(wall: Long, seen: Long, el: Long, auto: Boolean): Long =
         if (auto || seen <= 0) maxOf(wall, seen) else maxOf(seen, minOf(wall, seen + el.coerceAtLeast(0)))
 
+    /** Our clock runs behind the phone's (auto time off, guarded after a reboot): auto time must stay reachable. */
+    fun behind(): Boolean = !autoTime() && System.currentTimeMillis() - now() > 60_000
+
     private fun autoTime() = try {
         android.provider.Settings.Global.getInt(lt.stillhome.App.app.contentResolver, android.provider.Settings.Global.AUTO_TIME, 1) == 1
     } catch (_: Exception) { true }

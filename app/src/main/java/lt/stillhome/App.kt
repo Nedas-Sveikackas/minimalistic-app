@@ -24,6 +24,11 @@ class App : Application() {
             Store.setAll(mapOf("hiddenApps" to (Store.list("hiddenApps") - "com.hevy" - "com.google.android.googlequicksearchbox").joinToString("\n"),
                 "unhideHevyGoogle1" to "1"))
         }
+        // One-off: adds a weekend morning block (05:00-11:00) once
+        if (Store.get("weekendAm1") == null) {
+            lt.stillhome.core.BlockHours.add(lt.stillhome.core.Window(setOf(6, 7), 5 * 60, 11 * 60))
+            Store.set("weekendAm1", "1")
+        }
         lt.stillhome.service.Pending.migrate()   // old system allowed several pending changes: keep the newest
         GuardService.start(this)
         lt.stillhome.core.ScreenTimeWorker.schedule(this)   // daily screen-time snapshot (events only last ~a week)
@@ -31,7 +36,7 @@ class App : Application() {
 
     private fun createChannels() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.deleteNotificationChannel("guard")   // old id got raised to urgent on HyperOS and popped up on every update
+        try { nm.deleteNotificationChannel("guard") } catch (_: Exception) {}   // old id got raised to urgent on HyperOS and popped up on every update
         nm.createNotificationChannel(NotificationChannel(CH_GUARD, "Status (lock screen)", NotificationManager.IMPORTANCE_LOW).apply {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setShowBadge(false)
         })

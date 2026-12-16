@@ -6,7 +6,7 @@ import org.junit.Test
 class SocialTimerMathTest {
     private val cd = SocialTimer.COOLDOWN_MS
 
-    @Test fun cooldownIsThreeMinutes() = assertEquals(3 * 60_000L, cd)
+    @Test fun cooldownIsTenMinutes() = assertEquals(10 * 60_000L, cd)
     @Test fun startsFromTimerEndNotNow() = assertEquals(1_000L + cd, SocialTimer.cooldownAfter(1_000L, 0L, 50_000L))
     @Test fun unknownEndUsesNow() = assertEquals(50_000L + cd, SocialTimer.cooldownAfter(0L, 0L, 50_000L))
     @Test fun negativeEndUsesNow() = assertEquals(50_000L + cd, SocialTimer.cooldownAfter(-5L, 0L, 50_000L))

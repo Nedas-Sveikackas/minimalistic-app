@@ -275,6 +275,7 @@ fun Center(content: @Composable BoxScope.() -> Unit) =
 /** Small helper so every rule edit shows whether it applied or is waiting 1 h. */
 fun Activity.ruleChange(key: String, value: String?, description: String): String =
     if (Rules.change(key, value, description)) "Applied"
+    else if (Rules.autoApplies(key)) "Saved. Unblocks by itself in 20 min"
     else "Saved. Loosening: you'll be asked to confirm in ${if (Rules.delayFor(key) < Rules.DELAY) "15 min" else "1 h"}"
 
 abstract class BlackActivity : ComponentActivity() {

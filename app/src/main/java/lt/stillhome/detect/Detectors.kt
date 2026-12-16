@@ -47,6 +47,7 @@ class Snapshot(root: AccessibilityNodeInfo) {
     }
 
     fun has(vararg id: String) = id.any { it in ids }
+    fun idContains(part: String) = ids.any { it.contains(part) }
     fun descStarts(prefix: String) = descs.any { it.startsWith(prefix) }
     /** Text of a page title near the top of the screen. */
     fun topText(options: Set<String>) = texts.firstOrNull { (t, r) -> r.top < 320 && t.trim() in options }?.first?.trim()
@@ -79,6 +80,14 @@ object Detectors {
         Cats.CHROME -> chrome(s)
         else -> Screen(Kind.METERED, "whole app")
     }
+
+    /** An Instagram DM chat is open (its composer / thread views). Checked on the phone 2026-12-16 with a sent reel. */
+    fun igDmThread(s: Snapshot) = s.selectedTab == null && (s.idContains("direct_thread") || s.idContains("row_thread_composer") ||
+        s.idContains("thread_message") || s.idContains("direct_text_message"))
+
+    /** Chrome incognito screen markers. */
+    val chromeIncognitoIds = arrayOf("incognito_ntp", "new_tab_incognito_container", "incognito_badge", "incognito_description")
+    val chromeIncognitoText = listOf("You've gone Incognito", "You’ve gone Incognito", "Įjungėte inkognito", "Įjungtas inkognito")
 
     // Instagram — order matters: overlays (story viewer, reel player) sit on top of the tab pages.
     // Owner's call (2026-11-07): like Snapchat, Instagram is free to use; only Reels goes through the Gate.
